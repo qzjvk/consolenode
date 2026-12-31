@@ -1,0 +1,21 @@
+[Unit]
+Description=CONSOLE Stratum WebSocket bridge (for Cloudflare Tunnel remote miners)
+After=network-online.target consolenode.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ff/consolenode
+ExecStart=/usr/bin/python3 /home/ff/consolenode/deploy/stratum-ws-bridge.py
+Restart=always
+RestartSec=3
+Environment=STRATUM_WS_HOST=127.0.0.1
+Environment=STRATUM_WS_PORT=3334
+Environment=STRATUM_UPSTREAM_HOST=127.0.0.1
+Environment=STRATUM_UPSTREAM_PORT=3333
+Environment=STRATUM_WS_PUBLIC_ENDPOINT=wss://console.qzjvk.link
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

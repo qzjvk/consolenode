@@ -98,9 +98,9 @@ pub fn build_job(mut ns: NodeState, miner: str) -> StratumJob needs { std.sys.Cl
         miner: miner.clone(),
         created_seq: seq,
     }
-    // keep only the latest 8 templates
+    // keep a generous window of templates for many concurrent miners
     let keep: Vec<StratumJob> = []
-    if ns.jobs.len() >= 8u64 {
+    if ns.jobs.len() >= 256u64 {
         for i in 1..ns.jobs.len() { keep.push(ns.jobs[i].clone()) }
         ns.jobs = keep
     }
@@ -109,11 +109,19 @@ pub fn build_job(mut ns: NodeState, miner: str) -> StratumJob needs { std.sys.Cl
 }
 
 pub fn current_job(mut ns: NodeState, miner: str) -> StratumJob needs { std.sys.Clock } {
-    if ns.jobs.len() > 0u64 {
-        let last: StratumJob = ns.jobs[ns.jobs.len() - 1u64].clone()
-        if last.height == ns.chain.height + 1u64 && last.prev_hash == ns.chain.tip_hash && last.miner == miner {
-            return last
+    // Reuse an existing template for this miner at the current tip, even when
+    // other miners have since logged in (their templates are interleaved in ns.jobs).
+    let want_height: u64 = ns.chain.height + 1u64
+    let want_prev: str = ns.chain.tip_hash.clone()
+    let count: u64 = ns.jobs.len()
+    let checked: u64 = 0u64
+    while checked < count {
+        let idx: u64 = count - 1u64 - checked
+        let job: StratumJob = ns.jobs[idx].clone()
+        if job.height == want_height && job.prev_hash == want_prev && job.miner == miner {
+            return job
         }
+        checked = checked + 1u64
     }
     build_job(mut ns, miner)
 }

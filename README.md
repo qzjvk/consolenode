@@ -31,7 +31,7 @@ Transparent UTXO model: each input spends a previous output and carries an Ed255
 
 - **Full chain validation**: genesis, headers, PoW target, RandomX hash, seed hash, tx_root, coinbase reward (subsidy + fees), per-tx UTXO/signature/fee checks and maturity.
 - **Durable storage**: atomic `chain.json` (tip, UTXO set, mempool, header index) plus `blocks/<height>.json`; crash-safe write ordering (block then chain).
-- **Built-in Stratum pool** (`--stratum-port 3333`): XMRig/consoleminer compatible login/job/submit/keepalive, new-job pushes when the tip changes, stale-share rejection, coinbase paid to the miner's login address.
+- **Built-in Stratum pool** (`--stratum-port 3333`): XMRig/consoleminer compatible login/job/submit/keepalive, non-blocking multiplexed event loop (up to 128 concurrent miners), per-miner block templates, new-job pushes when the tip changes, stale-share rejection, coinbase paid to the miner's login address.
 - **HTTP JSON RPC + P2P** (`--port 18081`): wallet/node queries, transaction submission, block serving and peer sync.
 - **Peer sync** (`--peer URL`): longest-chain pull, common-ancestor detection, automatic rollback/reorg rebuild, periodic sync, mempool not yet gossiped beyond blocks (wallet submits to the node it trusts).
 - **Security headers** on all HTTP responses, loopback binds by default, bounded request bodies, strict address/amount validation.
@@ -60,6 +60,15 @@ Point a miner at it (wallet address must be a valid `console1…` address from c
 ```sh
 consoleminer -o 127.0.0.1:3333 -u console1<your-address> -t 8 --light
 ```
+
+Remote mining through Cloudflare (TLS + WebSocket, multiple concurrent miners):
+
+```sh
+consoleminer -o wss://console.qzjvk.link -u console1<your-address> -t 4 --light
+curl -s https://console.qzjvk.link/health
+```
+
+`deploy/stratum-ws-bridge.py` is a stdlib-only WebSocket-to-TCP bridge listening on loopback; `cloudflared` exposes it at `console.qzjvk.link` (ingress `http://localhost:3334`), with `console.qzjvk.link` a proxied CNAME to the tunnel. Run `deploy/systemd/console-stratum-ws.service` as a user unit alongside the node.
 
 Run a second node peering with the first:
 
@@ -96,6 +105,8 @@ All amounts are integers in atomic units (8 decimals). Errors return `{ "ok": fa
 | `--bind ADDR` | `CONSOLE_BIND` | `127.0.0.1` | `0.0.0.0` to expose RPC/P2P |
 | `--stratum-port N` | `CONSOLE_STRATUM_PORT` | `3333` | Stratum pool port |
 | `--stratum-bind ADDR` | `CONSOLE_STRATUM_BIND` | `127.0.0.1` | `0.0.0.0` for LAN miners |
+
+For remote miners, keep the node's Stratum bound to loopback and run `deploy/stratum-ws-bridge.py` (`STRATUM_WS_PORT=3334`, upstream `127.0.0.1:3333`) behind Cloudflare Tunnel at `console.qzjvk.link`; miners connect with `wss://console.qzjvk.link`.
 | `--peer URL` (repeat) | `CONSOLE_PEERS` (comma-separated) | — | peers to sync from |
 | `--poll-ms N` | `CONSOLE_POLL_MS` | `5000` | peer sync interval |
 
@@ -108,11 +119,11 @@ XMRig/consoleminer line-delimited JSON:
 - **job** notifications are pushed to connected miners when the tip changes.
 - **keepalived/keepalive** → `status: "KEEPALIVED"`.
 
-The Stratum listener currently serves connections sequentially (one active miner connection at a time); run one pool endpoint per stratum port or use a TCP load balancer / multiple ports for parallel miners.
+The Stratum listener multiplexes non-blocking connections in one event loop (up to 128 concurrent miners); each miner login gets its own cached block template at the current tip, and accepted shares extend the chain and push fresh jobs to every connected miner. For public/remote miners use the WebSocket bridge (`wss://console.qzjvk.link`), which keeps the raw Stratum port private on loopback and adds TLS at Cloudflare's edge.
 
 ## Deployment
 
-See `deploy/systemd/consolenode.service` and `deploy/consolenode.env`. Bind Stratum to `0.0.0.0` only behind a firewall; the HTTP API has no authentication in this release—keep `--bind 127.0.0.1` and put a reverse proxy with auth in front if exposing it.
+See `deploy/systemd/consolenode.service`, `deploy/systemd/console-stratum-ws.service`, `deploy/consolenode.env` and `deploy/stratum-ws-bridge.py`. The production host runs consolenode and the WebSocket bridge as user systemd services; Cloudflare Tunnel maps `console.qzjvk.link` to `http://localhost:3334` (bridge) and the node stays on `127.0.0.1:18081` / `127.0.0.1:3333`. Bind raw Stratum to `0.0.0.0` only behind a firewall; the HTTP API has no authentication in this release—keep `--bind 127.0.0.1` and put a reverse proxy with auth in front if exposing it.
 
 ## Layout
 
@@ -127,7 +138,8 @@ rpc.blood         HTTP JSON RPC + P2P endpoints (derived http.Api)
 p2p.blood         peer sync / reorg rollback loop
 main.blood        CLI (init/run/status/version/help)
 vendor/           vendored librandomx.a + randomx.h + RandomX BSD license
-deploy/systemd/   systemd unit + env template
+deploy/systemd/   systemd units (node + Stratum WebSocket bridge) + env template
+deploy/stratum-ws-bridge.py  WebSocket-to-Stratum bridge for Cloudflare Tunnel
 *_tests.blood     spec, signing, UTXO, genesis, fee/maturity tests
 ```
 
@@ -135,5 +147,5 @@ deploy/systemd/   systemd unit + env template
 
 - **Privacy**: this release uses transparent UTXO amounts and Ed25519 keys (auditable, simple). It is a solid PoW chain foundation; RingCT/CLSAG stealth-address privacy is future work and the existing swap whitepaper references would need an updated chain adapter.
 - **Reorg depth**: sync finds the common ancestor and rebuilds UTXO state from stored blocks; very deep reorgs are possible but expensive.
-- **Stratum concurrency** and **gossip push** are intentionally conservative in v0.1.0; the node is otherwise fully functional for local/LAN mining and peer sync.
+- **Mempool/block gossip push** is not yet implemented between peers (periodic block pull sync only); Stratum mining supports many concurrent miners locally and through the WSS bridge.
 - Blood 0.0.29 is pre-alpha; native RandomX is linked through Blood FFI (trusted dependency, BSD-3-Clause).

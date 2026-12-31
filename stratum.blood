@@ -212,94 +212,154 @@ fn handle_line(mut shared: std.sync.Shared<std.sync.Mutex<consolenode.node.NodeS
     }
 }
 
-fn handle_conn(move fd: std.os.Fd, mut shared: std.sync.Shared<std.sync.Mutex<consolenode.node.NodeState>>) needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Fs, consolenode.rx.RandomX } {
-    defer std.sys.Net.close_quiet(move fd)
-    std.sys.Net.set_nonblocking(fd, true) ?? ()
-    let rx: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16384u64)
-    let buf: str = ""
-    let cs = ConnState { addr: "", logged_in: false, last_job: "", accepted: 0u64, rejected: 0u64 }
-    loop {
-        rx.clear()
-        let r: Result<u64, std.sys.IoError> = try std.sys.Net.recv_upto(fd, mut rx, 8192u64)
-        match r {
-            .Ok(n) => {
-                if n == 0u64 { break }
-                let text_res: Result<str, std.Malformed> = try std.text.from_utf8(rx.view_of().to_vec())
-                match text_res {
-                    .Ok(chunk) => {
-                        buf.push(chunk)
-                        loop {
-                            let got: Option<(str, str)> = extract_line(buf)
-                            match got {
-                                .Some(pair) => {
-                                    buf = pair.1
-                                    if pair.0.len() > 0u64 {
-                                        let out_res: Result<(Option<str>, Option<consolenode.node.StratumJob>), str> = consolenode.stratum.handle_line(mut shared, mut cs, pair.0)
-                                        match out_res {
-                                            .Ok(out) => {
-                                                match out.0 {
-                                                    .Some(line) => { let _ = send_all(fd, line) },
-                                                    .None => (),
-                                                }
-                                                match out.1 {
-                                                    .Some(job) => { let _ = send_all(fd, job_push(job)) },
-                                                    .None => (),
-                                                }
-                                            },
-                                            .Err(_) => (),
-                                        }
+pub struct MinerConn {
+    pub fd: std.os.Fd,
+    pub rx: std.bytes.Bytes,
+    pub buf: str,
+    pub cs: ConnState,
+}
+
+const MAX_MINER_CONNS: u64 = 128u64;
+
+fn process_conn(mut c: MinerConn, mut shared: std.sync.Shared<std.sync.Mutex<consolenode.node.NodeState>>) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Fs, consolenode.rx.RandomX } {
+    c.rx.clear()
+    let r: Result<u64, std.sys.IoError> = try std.sys.Net.recv_upto(c.fd, mut c.rx, 8192u64)
+    match r {
+        .Ok(n) => {
+            if n == 0u64 { return false }
+            let text_res: Result<str, std.Malformed> = try std.text.from_utf8(c.rx.view_of().to_vec())
+            match text_res {
+                .Ok(chunk) => {
+                    c.buf.push(chunk)
+                    loop {
+                        let got: Option<(str, str)> = extract_line(c.buf)
+                        match got {
+                            .Some(pair) => {
+                                c.buf = pair.1
+                                if pair.0.len() > 0u64 {
+                                    let out_res: Result<(Option<str>, Option<consolenode.node.StratumJob>), str> = consolenode.stratum.handle_line(mut shared, mut c.cs, pair.0)
+                                    match out_res {
+                                        .Ok(out) => {
+                                            match out.0 {
+                                                .Some(line) => {
+                                                    if send_all(c.fd, line) is .Err(_) { return false }
+                                                },
+                                                .None => (),
+                                            }
+                                            match out.1 {
+                                                .Some(job) => {
+                                                    if send_all(c.fd, job_push(job)) is .Err(_) { return false }
+                                                },
+                                                .None => (),
+                                            }
+                                        },
+                                        .Err(_) => (),
                                     }
-                                },
-                                .None => break,
-                            }
+                                }
+                            },
+                            .None => break,
                         }
-                    },
-                    .Err(_) => (),
-                }
-            },
-            .Err(e) => {
-                if e.kind is .WouldBlock {
-                    // fall through to sleep
-                } else { break }
-            },
-        }
-        // push a new job if the tip changed (so miners never stay on stale work)
-        if cs.logged_in {
-            let cur_opt: Option<consolenode.node.StratumJob> = std.sync.Shared.with_mutex(shared, |mut ns: consolenode.node.NodeState| -> Option<consolenode.node.StratumJob> {
-                if ns.chain.height + 1u64 != 0u64 {
-                    .Some(consolenode.node.current_job(mut ns, cs.addr.clone()))
-                } else { .None }
-            })
-            match cur_opt {
-                .Some(job) => {
-                    if job.id != cs.last_job {
-                        let _ = send_all(fd, job_push(job.clone()))
-                        cs.last_job = job.id.clone()
                     }
                 },
-                .None => (),
+                .Err(_) => (),
             }
-        }
-        std.time.sleep(std.time.millis(50i64))
+        },
+        .Err(e) => {
+            if !(e.kind is .WouldBlock) { return false }
+        },
     }
+    // push a new job if the tip changed (so miners never stay on stale work)
+    if c.cs.logged_in {
+        let cur_opt: Option<consolenode.node.StratumJob> = std.sync.Shared.with_mutex(shared, |mut ns: consolenode.node.NodeState| -> Option<consolenode.node.StratumJob> {
+            if ns.chain.height + 1u64 != 0u64 {
+                .Some(consolenode.node.current_job(mut ns, c.cs.addr.clone()))
+            } else { .None }
+        })
+        match cur_opt {
+            .Some(job) => {
+                if job.id != c.cs.last_job {
+                    if send_all(c.fd, job_push(job.clone())) is .Err(_) { return false }
+                    c.cs.last_job = job.id.clone()
+                }
+            },
+            .None => (),
+        }
+    }
+    true
 }
 
 pub fn serve(mut shared: std.sync.Shared<std.sync.Mutex<consolenode.node.NodeState>>, port: u16, bind_any: bool) -> Result<(), str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, consolenode.rx.RandomX, std.tasks.Tasks } {
     let addr: std.sys.SocketAddr = if bind_any { std.sys.SocketAddr.unspecified(port) } else { std.sys.SocketAddr.localhost(port) }
-    let l_res: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.listen(addr, std.sys.ListenOptions { backlog: 64i32 })
+    let l_res: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.listen(addr, std.sys.ListenOptions { backlog: 256i32 })
     let listener: std.os.Fd = match l_res {
         .Ok(v) => v,
         .Err(_) => return .Err("cannot bind stratum port ${port}"),
     }
     defer std.sys.Net.close_quiet(move listener)
-    std.sys.Stdio.write_out("stratum: listening on ${if bind_any { "0.0.0.0" } else { "127.0.0.1" }}:${port}\n") ?? ()
+    let nb: Result<(), std.sys.IoError> = try std.sys.Net.set_nonblocking(listener, true)
+    match nb {
+        .Ok(()) => (),
+        .Err(_) => return .Err("cannot set stratum listener non-blocking"),
+    }
+    std.sys.Stdio.write_out("stratum: listening on ${if bind_any { "0.0.0.0" } else { "127.0.0.1" }}:${port} (multiplexed, up to ${MAX_MINER_CONNS} miners)\n") ?? ()
+    let conns: Vec<MinerConn> = Vec.new_linear<MinerConn>()
     loop {
-        let a_res: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.accept(listener)
-        match a_res {
-            .Ok(fd) => { handle_conn(move fd, mut shared) },
-            .Err(_) => { std.time.sleep(std.time.millis(50i64)) },
+        // accept new connections without blocking
+        let accepted: u64 = 0u64
+        while accepted < 16u64 && conns.len_linear() < MAX_MINER_CONNS {
+            let a_res: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.accept_nonblocking(listener)
+            match a_res {
+                .Ok(fd) => {
+                    let s_nb: Result<(), std.sys.IoError> = try std.sys.Net.set_nonblocking(fd, true)
+                    match s_nb {
+                        .Ok(()) => {
+                            conns.push_linear(MinerConn {
+                                fd: move fd,
+                                rx: std.bytes.Bytes.with_capacity(16384u64),
+                                buf: "".clone(),
+                                cs: ConnState { addr: "", logged_in: false, last_job: "", accepted: 0u64, rejected: 0u64 },
+                            })
+                            accepted = accepted + 1u64
+                        },
+                        .Err(_) => { std.sys.Net.close_quiet(move fd); break },
+                    }
+                },
+                .Err(e) => {
+                    if !(e.kind is .WouldBlock) { break }
+                    break
+                },
+            }
+        }
+        // poll every active miner connection once (non-blocking)
+        let total: u64 = conns.len_linear()
+        let polled: u64 = 0u64
+        while polled < total {
+            let c_opt: Option<MinerConn> = conns.try_remove(0u64)
+            match c_opt {
+                .Some(c_val) => {
+                    let c: MinerConn = c_val
+                    let keep: bool = process_conn(mut c, mut shared)
+                    if keep {
+                        conns.push_linear(move c)
+                    } else {
+                        let MinerConn { fd, rx: _, buf: _, cs: _ } = move c
+                        std.sys.Net.close_quiet(move fd)
+                    }
+                },
+                .None => break,
+            }
+            polled = polled + 1u64
+        }
+        if accepted == 0u64 && conns.len_linear() == 0u64 {
+            std.time.sleep(std.time.millis(10i64))
+        } else {
+            std.time.sleep(std.time.millis(5i64))
         }
         if false { break }
     }
+    Vec.drain_with<MinerConn>(move conns) { move c => {
+        let MinerConn { fd, rx: _, buf: _, cs: _ } = move c
+        std.sys.Net.close_quiet(move fd)
+    } }
     .Ok(())
 }

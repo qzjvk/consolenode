@@ -1,0 +1,352 @@
+/// Chain validation, UTXO accounting, difficulty and block rewards for CONSOLE.
+namespace consolenode.chain
+
+const ZERO_HASH: str = "0000000000000000000000000000000000000000000000000000000000000000"
+
+pub fn zero_hash() -> str { ZERO_HASH.clone() }
+
+pub fn genesis_address() -> str {
+    let pk: str = consolenode.spec.sha256_hex("CONSOLE-GENESIS-KEY")
+    consolenode.spec.address_from_pubkey(pk)
+}
+
+pub fn genesis_block(mut pow: consolenode.pow.Engine) -> Result<consolenode.spec.Block, str> needs { consolenode.rx.RandomX } {
+    let cb = consolenode.spec.Coinbase {
+        height: 0u64,
+        address: genesis_address(),
+        amount: 0u64,
+        extra: "CONSOLE genesis".clone(),
+    }
+    let txs: Vec<consolenode.spec.Tx> = []
+    let root: str = consolenode.spec.tx_root(cb.clone(), txs.clone())
+    let header: Vec<u8> = consolenode.spec.header_blob(1u64, consolenode.spec.GENESIS_TIMESTAMP,
+        zero_hash(), 0u64, 0u64, consolenode.spec.TARGET_MAX, root.clone())
+    let hash_res: Result<str, str> = consolenode.pow.hash_hex(mut pow, consolenode.spec.GENESIS_SEED, header)
+    let hash: str = match hash_res {
+        .Ok(v) => v,
+        .Err(err) => return .Err(err),
+    }
+    .Ok(consolenode.spec.Block {
+        version: 1u64,
+        prev_hash: zero_hash(),
+        height: 0u64,
+        timestamp: consolenode.spec.GENESIS_TIMESTAMP,
+        target: consolenode.spec.TARGET_MAX,
+        nonce: 0u64,
+        seed_hash: consolenode.spec.GENESIS_SEED.clone(),
+        tx_root: root,
+        hash: hash,
+        coinbase: cb,
+        transactions: txs,
+    })
+}
+
+pub fn genesis_state(mut pow: consolenode.pow.Engine, initial_target: u64) -> Result<consolenode.spec.ChainState, str> needs { consolenode.rx.RandomX } {
+    let gb_res: Result<consolenode.spec.Block, str> = genesis_block(mut pow)
+    let gb: consolenode.spec.Block = match gb_res {
+        .Ok(v) => v,
+        .Err(err) => return .Err(err),
+    }
+    let history: Vec<consolenode.spec.BlockIndex> = [consolenode.spec.BlockIndex {
+        height: 0u64,
+        hash: gb.hash.clone(),
+        timestamp: gb.timestamp,
+        target: gb.target,
+    }]
+    .Ok(consolenode.spec.ChainState {
+        version: 1u64,
+        genesis_hash: gb.hash.clone(),
+        height: 0u64,
+        tip_hash: gb.hash.clone(),
+        total_supply: 0u64,
+        initial_target: initial_target,
+        utxos: [],
+        mempool: [],
+        history: history,
+    })
+}
+
+pub fn epoch_seed(state: consolenode.spec.ChainState, height: u64) -> str {
+    if height == 0u64 { return consolenode.spec.GENESIS_SEED.clone() }
+    let start: u64 = ((height - 1u64) / consolenode.spec.EPOCH_BLOCKS) * consolenode.spec.EPOCH_BLOCKS
+    if start < state.history.len() {
+        return state.history[start].hash.clone()
+    }
+    state.genesis_hash.clone()
+}
+
+pub fn next_target(state: consolenode.spec.ChainState, height: u64) -> u64 {
+    if height == 0u64 { return consolenode.spec.TARGET_MAX }
+    if height == 1u64 { return state.initial_target }
+    let prev_target: u64 = state.history[state.history.len() - 1u64].target
+    if height % consolenode.spec.RETARGET_INTERVAL != 0u64 { return prev_target }
+    let start: u64 = height - consolenode.spec.RETARGET_INTERVAL
+    if start >= state.history.len() { return prev_target }
+    let prev_ts: u64 = state.history[state.history.len() - 1u64].timestamp
+    let start_ts: u64 = state.history[start].timestamp
+    let actual: f64 = if prev_ts > start_ts { (prev_ts - start_ts).to_f64() } else { 1.0 }
+    let expected: f64 = (consolenode.spec.RETARGET_INTERVAL * consolenode.spec.TARGET_BLOCK_TIME).to_f64()
+    let factor: f64 = actual / expected
+    if factor < 0.25 { factor = 0.25 }
+    if factor > 4.0 { factor = 4.0 }
+    let nt: u64 = (prev_target.to_f64() * factor).to_u64()
+    if nt < consolenode.spec.TARGET_MIN { nt = consolenode.spec.TARGET_MIN }
+    if nt > consolenode.spec.TARGET_MAX { nt = consolenode.spec.TARGET_MAX }
+    nt
+}
+
+pub fn find_utxo(utxos: Vec<consolenode.spec.Utxo>, txid: str, index: u64) -> Option<consolenode.spec.Utxo> {
+    for i in 0..utxos.len() {
+        if utxos[i].txid == txid && utxos[i].index == index {
+            return .Some(utxos[i].clone())
+        }
+    }
+    .None
+}
+
+pub fn find_utxo_index(utxos: Vec<consolenode.spec.Utxo>, txid: str, index: u64) -> Option<u64> {
+    for i in 0..utxos.len() {
+        if utxos[i].txid == txid && utxos[i].index == index { return .Some(i) }
+    }
+    .None
+}
+
+pub fn tx_fee(utxos: Vec<consolenode.spec.Utxo>, tx: consolenode.spec.Tx) -> Result<u64, str> {
+    let total_in: u64 = 0u64
+    for i in 0..tx.inputs.len() {
+        let u_opt: Option<consolenode.spec.Utxo> = find_utxo(utxos, tx.inputs[i].prev_txid.clone(), tx.inputs[i].prev_index)
+        match u_opt {
+            .Some(u) => total_in = total_in + u.amount,
+            .None => return .Err("input references missing UTXO"),
+        }
+    }
+    let total_out: u64 = consolenode.spec.tx_output_total(tx)
+    if total_in < total_out { return .Err("tx spends more than its inputs") }
+    .Ok(total_in - total_out)
+}
+
+pub fn validate_tx(utxos: Vec<consolenode.spec.Utxo>, tx: consolenode.spec.Tx, spend_height: u64) -> Result<u64, str> {
+    let shape: Result<(), consolenode.spec.Error> = consolenode.spec.valid_tx_shape(tx.clone())
+    match shape {
+        .Ok(()) => (),
+        .Err(e) => return .Err(e.message),
+    }
+    // duplicate input detection
+    for i in 0..tx.inputs.len() {
+        for j in i + 1u64..tx.inputs.len() {
+            if tx.inputs[i].prev_txid == tx.inputs[j].prev_txid && tx.inputs[i].prev_index == tx.inputs[j].prev_index {
+                return .Err("duplicate transaction input")
+            }
+        }
+    }
+    let total_in: u64 = 0u64
+    for k in 0..tx.inputs.len() {
+        let inp: consolenode.spec.TxIn = tx.inputs[k].clone()
+        let u_opt: Option<consolenode.spec.Utxo> = find_utxo(utxos, inp.prev_txid.clone(), inp.prev_index)
+        let u: consolenode.spec.Utxo = match u_opt {
+            .Some(v) => v,
+            .None => return .Err("missing or already spent input"),
+        }
+        if u.coinbase && u.height + consolenode.spec.COINBASE_MATURITY > spend_height {
+            return .Err("coinbase output not mature")
+        }
+        let pk: Result<str, consolenode.spec.Error> = consolenode.spec.pubkey_of_address(u.address.clone())
+        let pk_hex: str = match pk {
+            .Ok(v) => v,
+            .Err(e) => return .Err(e.message),
+        }
+        if !consolenode.spec.verify_hex_signature(pk_hex, consolenode.spec.tx_sighash(tx.clone()), inp.signature.clone()) {
+            return .Err("invalid transaction signature")
+        }
+        total_in = total_in + u.amount
+    }
+    let total_out: u64 = consolenode.spec.tx_output_total(tx.clone())
+    if total_in < total_out { return .Err("outputs exceed inputs") }
+    let fee: u64 = total_in - total_out
+    if spend_height > 0u64 && fee < consolenode.spec.MIN_FEE {
+        return .Err("fee below minimum relay fee")
+    }
+    .Ok(fee)
+}
+
+pub fn apply_tx(utxos: Vec<consolenode.spec.Utxo>, tx: consolenode.spec.Tx, height: u64) -> Vec<consolenode.spec.Utxo> {
+    let result: Vec<consolenode.spec.Utxo> = []
+    for u in 0..utxos.len() {
+        let spent: bool = false
+        for k in 0..tx.inputs.len() {
+            if tx.inputs[k].prev_txid == utxos[u].txid && tx.inputs[k].prev_index == utxos[u].index {
+                spent = true
+            }
+        }
+        if !spent { result.push(utxos[u].clone()) }
+    }
+    let id: str = consolenode.spec.txid(tx.clone())
+    for j in 0..tx.outputs.len() {
+        result.push(consolenode.spec.Utxo {
+            txid: id.clone(),
+            index: j,
+            address: tx.outputs[j].address.clone(),
+            amount: tx.outputs[j].amount,
+            height: height,
+            coinbase: false,
+        })
+    }
+    result
+}
+
+pub fn validate_block(mut pow: consolenode.pow.Engine, state: consolenode.spec.ChainState,
+                      block: consolenode.spec.Block, now_seconds: u64) -> Result<consolenode.spec.ChainState, str> needs { consolenode.rx.RandomX } {
+    if block.version != 1u64 { return .Err("unsupported block version") }
+    let expected_height: u64 = state.height + 1u64
+    if block.height != expected_height { return .Err("block height is not tip+1") }
+    if block.prev_hash != state.tip_hash { return .Err("block prev_hash does not match tip") }
+    if block.timestamp <= state.history[state.history.len() - 1u64].timestamp {
+        return .Err("block timestamp is not greater than parent")
+    }
+    if block.timestamp > now_seconds + 7200u64 {
+        return .Err("block timestamp too far in the future")
+    }
+    let expected_target: u64 = next_target(state, expected_height)
+    if block.target != expected_target { return .Err("incorrect difficulty target") }
+    let expected_seed: str = epoch_seed(state, expected_height)
+    if block.seed_hash != expected_seed { return .Err("incorrect RandomX seed hash") }
+    if block.nonce > 0xFFFF_FFFFu64 { return .Err("nonce out of range") }
+    if block.transactions.len() > consolenode.spec.MAX_TXS_PER_BLOCK { return .Err("too many transactions in block") }
+
+    if !consolenode.spec.valid_address(block.coinbase.address) { return .Err("invalid coinbase address") }
+    if block.coinbase.height != block.height { return .Err("coinbase height mismatch") }
+    let expected_root: str = consolenode.spec.tx_root(block.coinbase.clone(), block.transactions.clone())
+    if block.tx_root != expected_root { return .Err("tx_root mismatch") }
+
+    // verify PoW
+    let header: Vec<u8> = consolenode.spec.block_header_blob(block.clone())
+    let hash_res: Result<[u8; 32], str> = consolenode.pow.hash_blob(mut pow, block.seed_hash.clone(), header)
+    let hash_arr: [u8; 32] = match hash_res {
+        .Ok(v) => v,
+        .Err(err) => return .Err(err),
+    }
+    let calc_hash: str = std.enc.hex_str(hash_arr)
+    if calc_hash != block.hash { return .Err("block hash mismatch") }
+    if !consolenode.pow.target_met(hash_arr, block.target) { return .Err("proof of work does not meet target") }
+
+    // apply transactions in order
+    let utxos: Vec<consolenode.spec.Utxo> = state.utxos.clone()
+    let total_fees: u64 = 0u64
+    for t in 0..block.transactions.len() {
+        let tx: consolenode.spec.Tx = block.transactions[t].clone()
+        let id: str = consolenode.spec.txid(tx.clone())
+        for prev in 0..t {
+            if consolenode.spec.txid(block.transactions[prev].clone()) == id {
+                return .Err("duplicate transaction in block")
+            }
+        }
+        let fee_res: Result<u64, str> = validate_tx(utxos, tx.clone(), block.height)
+        let fee: u64 = match fee_res {
+            .Ok(v) => v,
+            .Err(err) => return .Err(err),
+        }
+        total_fees = total_fees + fee
+        utxos = apply_tx(utxos, tx, block.height)
+    }
+    let reward: u64 = consolenode.spec.block_subsidy(block.height) + total_fees
+    if block.coinbase.amount != reward { return .Err("incorrect coinbase reward") }
+    let cb_id: str = consolenode.spec.coinbase_id(block.coinbase.clone())
+    utxos.push(consolenode.spec.Utxo {
+        txid: cb_id.clone(),
+        index: 0u64,
+        address: block.coinbase.address.clone(),
+        amount: block.coinbase.amount,
+        height: block.height,
+        coinbase: true,
+    })
+
+    let next: consolenode.spec.ChainState = state.clone()
+    next.height = block.height
+    next.tip_hash = block.hash.clone()
+    next.total_supply = state.total_supply + block.coinbase.amount
+    next.utxos = utxos
+    let kept: Vec<consolenode.spec.Tx> = []
+    for i in 0..state.mempool.len() {
+        let mid: str = consolenode.spec.txid(state.mempool[i].clone())
+        let used: bool = false
+        for t in 0..block.transactions.len() {
+            if consolenode.spec.txid(block.transactions[t].clone()) == mid { used = true }
+        }
+        if !used { kept.push(state.mempool[i].clone()) }
+    }
+    next.mempool = kept
+    next.history.push(consolenode.spec.BlockIndex {
+        height: block.height,
+        hash: block.hash.clone(),
+        timestamp: block.timestamp,
+        target: block.target,
+    })
+    .Ok(next)
+}
+
+pub fn validate_mempool_tx(state: consolenode.spec.ChainState, tx: consolenode.spec.Tx) -> Result<u64, str> {
+    let fee_res: Result<u64, str> = validate_tx(state.utxos.clone(), tx.clone(), state.height + 1u64)
+    let fee: u64 = match fee_res {
+        .Ok(v) => v,
+        .Err(err) => return .Err(err),
+    }
+    // reject conflicts with transactions already in the mempool
+    for m in 0..state.mempool.len() {
+        for i in 0..tx.inputs.len() {
+            for j in 0..state.mempool[m].inputs.len() {
+                if tx.inputs[i].prev_txid == state.mempool[m].inputs[j].prev_txid
+                    && tx.inputs[i].prev_index == state.mempool[m].inputs[j].prev_index {
+                    return .Err("input conflicts with a mempool transaction")
+                }
+            }
+        }
+    }
+    .Ok(fee)
+}
+
+pub fn add_to_mempool(state: consolenode.spec.ChainState, tx: consolenode.spec.Tx) -> Result<consolenode.spec.ChainState, str> {
+    let fee_res: Result<u64, str> = validate_mempool_tx(state, tx.clone())
+    let fee: u64 = match fee_res {
+        .Ok(v) => v,
+        .Err(err) => return .Err(err),
+    }
+    let id: str = consolenode.spec.txid(tx.clone())
+    for m in 0..state.mempool.len() {
+        if consolenode.spec.txid(state.mempool[m].clone()) == id { return .Err("transaction already in mempool") }
+    }
+    if state.mempool.len() >= consolenode.spec.MAX_MEMPOOL { return .Err("mempool is full") }
+    let _ = fee
+    let next: consolenode.spec.ChainState = state.clone()
+    next.mempool.push(tx.clone())
+    .Ok(next)
+}
+
+pub fn balance_for(state: consolenode.spec.ChainState, addr: str) -> (u64, u64, u64) {
+    let confirmed: u64 = 0u64
+    let spendable: u64 = 0u64
+    for i in 0..state.utxos.len() {
+        if state.utxos[i].address == addr {
+            confirmed = confirmed + state.utxos[i].amount
+            let unlocked: bool = !state.utxos[i].coinbase
+                || state.utxos[i].height + consolenode.spec.COINBASE_MATURITY <= state.height + 1u64
+            if unlocked { spendable = spendable + state.utxos[i].amount }
+        }
+    }
+    let pending: u64 = 0u64
+    for m in 0..state.mempool.len() {
+        for o in 0..state.mempool[m].outputs.len() {
+            if state.mempool[m].outputs[o].address == addr {
+                pending = pending + state.mempool[m].outputs[o].amount
+            }
+        }
+    }
+    (confirmed, spendable, pending)
+}
+
+pub fn utxos_for(state: consolenode.spec.ChainState, addr: str) -> Vec<consolenode.spec.Utxo> {
+    let out: Vec<consolenode.spec.Utxo> = []
+    for i in 0..state.utxos.len() {
+        if state.utxos[i].address == addr { out.push(state.utxos[i].clone()) }
+    }
+    out
+}

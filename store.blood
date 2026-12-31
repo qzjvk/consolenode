@@ -1,0 +1,122 @@
+/// Durable chain storage: data/chain.json plus data/blocks/<height>.json.
+namespace consolenode.store
+
+pub fn ensure_dir(path: str) needs { std.sys.Fs } {
+    let exists: bool = std.sys.Fs.exists(path) ?? false
+    if !exists {
+        std.sys.Fs.create_dir(path) ?? ()
+    }
+}
+
+pub fn init_dirs(data_dir: str) needs { std.sys.Fs } {
+    ensure_dir(data_dir)
+    ensure_dir("${data_dir}/blocks")
+}
+
+pub fn chain_path(data_dir: str) -> str { "${data_dir}/chain.json" }
+
+pub fn block_path(data_dir: str, height: u64) -> str { "${data_dir}/blocks/${height}.json" }
+
+pub fn write_text(path: str, text: str) -> Result<(), str> needs { std.sys.Fs } {
+    let bytes: Vec<u8> = std.bytes.of_str(text)
+    let r: Result<(), std.sys.IoError> = try std.sys.Fs.write_atomic(path, bytes)
+    match r {
+        .Ok(()) => .Ok(()),
+        .Err(_) => .Err("cannot write ${path}"),
+    }
+}
+
+pub fn save_state(data_dir: str, state: consolenode.spec.ChainState) -> Result<(), str> needs { std.sys.Fs } {
+    write_text(chain_path(data_dir), std.json.encode(state))
+}
+
+pub fn save_block(data_dir: str, block: consolenode.spec.Block) -> Result<(), str> needs { std.sys.Fs } {
+    write_text(block_path(data_dir, block.height), std.json.encode(block))
+}
+
+pub fn load_state(data_dir: str) -> Result<consolenode.spec.ChainState, str> needs { std.sys.Fs } {
+    let path: str = chain_path(data_dir)
+    if !(std.sys.Fs.exists(path) ?? false) { return .Err("chain not initialized") }
+    let text: str = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("cannot read chain state"),
+        std.Malformed { .. } => return .Err("chain state is not UTF-8"),
+    }
+    let dec: Result<consolenode.spec.ChainState, std.json.Bad> = try std.json.decode<consolenode.spec.ChainState>(text)
+    match dec {
+        .Ok(st) => .Ok(st),
+        .Err(_) => .Err("chain state file is corrupt"),
+    }
+}
+
+pub fn load_block(data_dir: str, height: u64) -> Result<consolenode.spec.Block, str> needs { std.sys.Fs } {
+    let path: str = block_path(data_dir, height)
+    if !(std.sys.Fs.exists(path) ?? false) { return .Err("block not found") }
+    let text: str = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("cannot read block"),
+        std.Malformed { .. } => return .Err("block is not UTF-8"),
+    }
+    let dec: Result<consolenode.spec.Block, std.json.Bad> = try std.json.decode<consolenode.spec.Block>(text)
+    match dec {
+        .Ok(b) => .Ok(b),
+        .Err(_) => .Err("block file is corrupt"),
+    }
+}
+
+pub fn init_chain(mut pow: consolenode.pow.Engine, data_dir: str, create_if_missing: bool, initial_target: u64) -> Result<consolenode.spec.ChainState, str> needs { std.sys.Fs, consolenode.rx.RandomX } {
+    init_dirs(data_dir)
+    let path: str = chain_path(data_dir)
+    if std.sys.Fs.exists(path) ?? false {
+        return load_state(data_dir)
+    }
+    if !create_if_missing { return .Err("chain not initialized; run 'consolenode init'") }
+    let st_res: Result<consolenode.spec.ChainState, str> = consolenode.chain.genesis_state(mut pow, initial_target)
+    let st: consolenode.spec.ChainState = match st_res {
+        .Ok(v) => v,
+        .Err(err) => return .Err(err),
+    }
+    let gb_res: Result<consolenode.spec.Block, str> = consolenode.chain.genesis_block(mut pow)
+    let gb: consolenode.spec.Block = match gb_res {
+        .Ok(v) => v,
+        .Err(err) => return .Err(err),
+    }
+    let sb: Result<(), str> = save_block(data_dir, gb)
+    match sb {
+        .Ok(()) => (),
+        .Err(err) => return .Err(err),
+    }
+    let ss: Result<(), str> = save_state(data_dir, st.clone())
+    match ss {
+        .Ok(()) => (),
+        .Err(err) => return .Err(err),
+    }
+    .Ok(st)
+}
+
+/// Rebuild in-memory state for blocks 0..=height from disk (used for reorg rollback).
+pub fn rebuild_to(mut pow: consolenode.pow.Engine, data_dir: str, height: u64, now_seconds: u64, initial_target: u64) -> Result<consolenode.spec.ChainState, str> needs { std.sys.Fs, consolenode.rx.RandomX } {
+    let st_res: Result<consolenode.spec.ChainState, str> = consolenode.chain.genesis_state(mut pow, initial_target)
+    let st: consolenode.spec.ChainState = match st_res {
+        .Ok(v) => v,
+        .Err(err) => return .Err(err),
+    }
+    if height == 0u64 { return .Ok(st) }
+    let h: u64 = 1u64
+    while h <= height {
+        let b_res: Result<consolenode.spec.Block, str> = load_block(data_dir, h)
+        let b: consolenode.spec.Block = match b_res {
+            .Ok(v) => v,
+            .Err(err) => return .Err(err),
+        }
+        let v_res: Result<consolenode.spec.ChainState, str> = consolenode.chain.validate_block(mut pow, st.clone(), b, now_seconds)
+        st = match v_res {
+            .Ok(v) => v,
+            .Err(err) => return .Err(err),
+        }
+        h = h + 1u64
+    }
+    .Ok(st)
+}

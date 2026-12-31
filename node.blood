@@ -1,0 +1,244 @@
+/// In-memory node state and block-template / share processing.
+namespace consolenode.node
+
+pub struct StratumJob {
+    pub id: str,
+    pub height: u64,
+    pub prev_hash: str,
+    pub timestamp: u64,
+    pub target: u64,
+    pub seed_hash: str,
+    pub tx_root: str,
+    pub coinbase: consolenode.spec.Coinbase,
+    pub txs: Vec<consolenode.spec.Tx>,
+    pub miner: str,
+    pub created_seq: u64,
+}
+
+pub struct NodeState {
+    pub chain: consolenode.spec.ChainState,
+    pub data_dir: str,
+    pub pow: consolenode.pow.Engine,
+    pub peers: Vec<str>,
+    pub jobs: Vec<StratumJob>,
+    pub job_counter: u64,
+    pub started_at: u64,
+}
+
+pub fn now_seconds() -> u64 needs { std.sys.Clock } {
+    let ns: i64 = std.time.wall_ns()
+    if ns <= 0i64 { 0u64 } else { (ns / 1_000_000_000i64).to_u64() }
+}
+
+pub fn new_state(chain: consolenode.spec.ChainState, data_dir: str,
+                 pow: consolenode.pow.Engine, peers: Vec<str>) -> NodeState needs { std.sys.Clock } {
+    NodeState {
+        chain: chain.clone(),
+        data_dir: data_dir.clone(),
+        pow: consolenode.pow.clone_engine(pow),
+        peers: peers.clone(),
+        jobs: [],
+        job_counter: 1u64,
+        started_at: now_seconds(),
+    }
+}
+
+pub fn u64_le_hex(v: u64) -> str {
+    let b: [u8; 8] = [0u8; 8]
+    for i in 0..8u64 {
+        b[i] = ((v >> (i * 8u64).to_u32()) & 0xFFu64).to_u8()
+    }
+    std.enc.hex_str(b)
+}
+
+pub fn build_job(mut ns: NodeState, miner: str) -> StratumJob needs { std.sys.Clock } {
+    let height: u64 = ns.chain.height + 1u64
+    let prev_hash: str = ns.chain.tip_hash.clone()
+    let prev_ts: u64 = ns.chain.history[ns.chain.history.len() - 1u64].timestamp
+    let ts: u64 = now_seconds()
+    if ts <= prev_ts { ts = prev_ts + 1u64 }
+    let target: u64 = consolenode.chain.next_target(ns.chain, height)
+    let seed_hash: str = consolenode.chain.epoch_seed(ns.chain, height)
+    let txs: Vec<consolenode.spec.Tx> = []
+    let fees: u64 = 0u64
+    let take: u64 = if ns.chain.mempool.len() > consolenode.spec.MAX_TXS_PER_BLOCK {
+        consolenode.spec.MAX_TXS_PER_BLOCK
+    } else { ns.chain.mempool.len() }
+    for i in 0..take {
+        let tx: consolenode.spec.Tx = ns.chain.mempool[i].clone()
+        let fee_res: Result<u64, str> = consolenode.chain.tx_fee(ns.chain.utxos, tx.clone())
+        match fee_res {
+            .Ok(fee) => {
+                txs.push(tx)
+                fees = fees + fee
+            },
+            .Err(_) => (),
+        }
+    }
+    let coinbase = consolenode.spec.Coinbase {
+        height: height,
+        address: miner.clone(),
+        amount: consolenode.spec.block_subsidy(height) + fees,
+        extra: "console-pool".clone(),
+    }
+    let root: str = consolenode.spec.tx_root(coinbase.clone(), txs.clone())
+    let seq: u64 = ns.job_counter
+    ns.job_counter = ns.job_counter + 1u64
+    let id: str = "job-${height}-${seq}"
+    let job = StratumJob {
+        id: id.clone(),
+        height: height,
+        prev_hash: prev_hash.clone(),
+        timestamp: ts,
+        target: target,
+        seed_hash: seed_hash.clone(),
+        tx_root: root.clone(),
+        coinbase: coinbase.clone(),
+        txs: txs.clone(),
+        miner: miner.clone(),
+        created_seq: seq,
+    }
+    // keep only the latest 8 templates
+    let keep: Vec<StratumJob> = []
+    if ns.jobs.len() >= 8u64 {
+        for i in 1..ns.jobs.len() { keep.push(ns.jobs[i].clone()) }
+        ns.jobs = keep
+    }
+    ns.jobs.push(job.clone())
+    job
+}
+
+pub fn current_job(mut ns: NodeState, miner: str) -> StratumJob needs { std.sys.Clock } {
+    if ns.jobs.len() > 0u64 {
+        let last: StratumJob = ns.jobs[ns.jobs.len() - 1u64].clone()
+        if last.height == ns.chain.height + 1u64 && last.prev_hash == ns.chain.tip_hash && last.miner == miner {
+            return last
+        }
+    }
+    build_job(mut ns, miner)
+}
+
+pub fn find_job(ns: NodeState, id: str) -> Option<StratumJob> {
+    for i in 0..ns.jobs.len() {
+        if ns.jobs[i].id == id { return .Some(ns.jobs[i].clone()) }
+    }
+    .None
+}
+
+pub fn job_blob_hex(job: StratumJob) -> str {
+    let blob: Vec<u8> = consolenode.spec.header_blob(1u64, job.timestamp, job.prev_hash.clone(),
+        0u64, job.height, job.target, job.tx_root.clone())
+    std.enc.hex_str(blob)
+}
+
+pub fn submit_share(mut ns: NodeState, job_id: str, nonce: u64,
+                    result_hex: str) -> Result<consolenode.spec.Block, str> needs { std.sys.Fs, std.sys.Clock, consolenode.rx.RandomX } {
+    let job_opt: Option<StratumJob> = find_job(ns, job_id.clone())
+    let job: StratumJob = match job_opt {
+        .Some(j) => j,
+        .None => return .Err("unknown or stale job_id"),
+    }
+    if job.height != ns.chain.height + 1u64 || job.prev_hash != ns.chain.tip_hash {
+        return .Err("stale job: tip moved")
+    }
+    if nonce > 0xFFFF_FFFFu64 { return .Err("nonce out of range") }
+    let header: Vec<u8> = consolenode.spec.header_blob(1u64, job.timestamp, job.prev_hash.clone(),
+        nonce, job.height, job.target, job.tx_root.clone())
+    let pe: consolenode.pow.Engine = consolenode.pow.clone_engine(ns.pow)
+    let h_res: Result<[u8; 32], str> = consolenode.pow.hash_blob(mut pe, job.seed_hash.clone(), header)
+    let h_arr: [u8; 32] = match h_res {
+        .Ok(v) => v,
+        .Err(err) => { ns.pow = pe; return .Err(err) },
+    }
+    let calc_hex: str = std.enc.hex_str(h_arr)
+    if calc_hex != result_hex { ns.pow = pe; return .Err("submitted hash does not match RandomX result") }
+    if !consolenode.pow.target_met(h_arr, job.target) { ns.pow = pe; return .Err("hash does not meet target") }
+    let block = consolenode.spec.Block {
+        version: 1u64,
+        prev_hash: job.prev_hash.clone(),
+        height: job.height,
+        timestamp: job.timestamp,
+        target: job.target,
+        nonce: nonce,
+        seed_hash: job.seed_hash.clone(),
+        tx_root: job.tx_root.clone(),
+        hash: calc_hex.clone(),
+        coinbase: job.coinbase.clone(),
+        transactions: job.txs.clone(),
+    }
+    let v_res: Result<consolenode.spec.ChainState, str> = consolenode.chain.validate_block(mut pe, ns.chain.clone(), block.clone(), now_seconds())
+    ns.pow = pe
+    let next: consolenode.spec.ChainState = match v_res {
+        .Ok(v) => v,
+        .Err(err) => return .Err(err),
+    }
+    let sb: Result<(), str> = consolenode.store.save_block(ns.data_dir.clone(), block.clone())
+    match sb {
+        .Ok(()) => (),
+        .Err(err) => return .Err(err),
+    }
+    let ss: Result<(), str> = consolenode.store.save_state(ns.data_dir.clone(), next.clone())
+    match ss {
+        .Ok(()) => (),
+        .Err(err) => return .Err(err),
+    }
+    ns.chain = next
+    // drop templates for the old tip
+    let keep: Vec<StratumJob> = []
+    for i in 0..ns.jobs.len() {
+        if ns.jobs[i].height > ns.chain.height { keep.push(ns.jobs[i].clone()) }
+    }
+    ns.jobs = keep
+    .Ok(block)
+}
+
+pub fn submit_tx(mut ns: NodeState, tx: consolenode.spec.Tx) -> Result<str, str> needs { std.sys.Fs } {
+    let next_res: Result<consolenode.spec.ChainState, str> = consolenode.chain.add_to_mempool(ns.chain.clone(), tx.clone())
+    let next: consolenode.spec.ChainState = match next_res {
+        .Ok(v) => v,
+        .Err(err) => return .Err(err),
+    }
+    let ss: Result<(), str> = consolenode.store.save_state(ns.data_dir.clone(), next.clone())
+    match ss {
+        .Ok(()) => (),
+        .Err(err) => return .Err(err),
+    }
+    ns.chain = next
+    .Ok(consolenode.spec.txid(tx))
+}
+
+pub fn accept_block(mut ns: NodeState, block: consolenode.spec.Block, now: u64) -> Result<bool, str> needs { std.sys.Fs, consolenode.rx.RandomX } {
+    // already known?
+    if block.hash == ns.chain.tip_hash { return .Ok(false) }
+    if block.height <= ns.chain.height {
+        if block.height < ns.chain.history.len() && ns.chain.history[block.height].hash == block.hash {
+            return .Ok(false)
+        }
+        return .Err("stale or conflicting block")
+    }
+    if block.prev_hash != ns.chain.tip_hash { return .Err("block does not extend current tip") }
+    let pe: consolenode.pow.Engine = consolenode.pow.clone_engine(ns.pow)
+    let v_res: Result<consolenode.spec.ChainState, str> = consolenode.chain.validate_block(mut pe, ns.chain.clone(), block.clone(), now)
+    ns.pow = pe
+    let next: consolenode.spec.ChainState = match v_res {
+        .Ok(v) => v,
+        .Err(err) => return .Err(err),
+    }
+    let sb: Result<(), str> = consolenode.store.save_block(ns.data_dir.clone(), block.clone())
+    match sb {
+        .Ok(()) => (),
+        .Err(err) => return .Err(err),
+    }
+    let ss: Result<(), str> = consolenode.store.save_state(ns.data_dir.clone(), next.clone())
+    match ss {
+        .Ok(()) => (),
+        .Err(err) => return .Err(err),
+    }
+    ns.chain = next
+    let keep: Vec<StratumJob> = []
+    for i in 0..ns.jobs.len() {
+        if ns.jobs[i].height > ns.chain.height { keep.push(ns.jobs[i].clone()) }
+    }
+    ns.jobs = keep
+    .Ok(true)
+}

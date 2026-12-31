@@ -1,0 +1,46 @@
+namespace consolenode.spec
+
+fn test_seed(n: u8) -> [u8; 32] {
+    let s: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { s[i] = (n + i.to_u8()) }
+    s
+}
+
+test "address checksum round trip and rejection" {
+    let pk: str = pubkey_hex(test_seed(7u8))
+    let addr: str = address_from_pubkey(pk)
+    assert valid_address(addr)
+    assert (pubkey_of_address(addr).ok() ?? "") == pk
+    let bad: str = "${addr[0..addr.len() - 1u64]}0"
+    assert !valid_address(bad)
+    assert !valid_address("console1deadbeef")
+}
+
+test "signature verification" {
+    let seed: [u8; 32] = test_seed(3u8)
+    let pk: str = pubkey_hex(seed)
+    let sig: str = sign_hex(seed, "hello console")
+    assert verify_hex_signature(pk, "hello console", sig)
+    assert !verify_hex_signature(pk, "tampered", sig)
+}
+
+test "tx canonical id and sighash" {
+    let seed: [u8; 32] = test_seed(1u8)
+    let addr: str = address_from_pubkey(pubkey_hex(seed))
+    let tx = Tx {
+        version: 1u64,
+        inputs: [TxIn { prev_txid: sha256_hex("utxo"), prev_index: 0u64, signature: "00".clone() }],
+        outputs: [TxOut { address: addr.clone(), amount: 1000u64 }],
+        locktime: 0u64,
+    }
+    assert txid(tx) == txid(tx.clone())
+    assert tx_sighash(tx) == tx_sighash(tx.clone())
+    assert tx_output_total(tx) == 1000u64
+}
+
+test "emission schedule" {
+    assert block_subsidy(0u64) == 0u64
+    assert block_subsidy(1u64) == 50u64 * COIN
+    assert block_subsidy(HALVING_INTERVAL) == 25u64 * COIN
+    assert block_subsidy(HALVING_INTERVAL * 20u64) == TAIL_SUBSIDY
+}

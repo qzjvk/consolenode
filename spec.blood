@@ -1,0 +1,273 @@
+/// CONSOLE chain wire types, canonical hashing, addresses and emission schedule.
+namespace consolenode.spec
+
+pub const VERSION: str = "0.1.0"
+pub const CHAIN_NAME: str = "CONSOLE"
+pub const COIN: u64 = 100_000_000u64
+pub const INITIAL_SUBSIDY: u64 = 50u64 * COIN
+pub const TAIL_SUBSIDY: u64 = 60_000_000u64
+pub const HALVING_INTERVAL: u64 = 500_000u64
+pub const COINBASE_MATURITY: u64 = 10u64
+pub const MIN_FEE: u64 = 10_000u64
+pub const TARGET_BLOCK_TIME: u64 = 120u64
+pub const RETARGET_INTERVAL: u64 = 60u64
+pub const EPOCH_BLOCKS: u64 = 2048u64
+pub const TARGET_MAX: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+pub const TARGET_MIN: u64 = 0x0000_0000_0000_0100u64
+pub const INITIAL_TARGET: u64 = 0x00FF_FFFF_FFFF_FFFFu64
+pub const GENESIS_TIMESTAMP: u64 = 1_767_225_600u64
+pub const GENESIS_SEED: str = "d7c11bbdaceee5e7c8bd832750c6bb908a93e082551e48ecf31161169933fccb"
+pub const MAX_TX_BYTES: u64 = 1_048_576u64
+pub const MAX_TXS_PER_BLOCK: u64 = 512u64
+pub const MAX_MEMPOOL: u64 = 1024u64
+
+@derive(Eq, Show)
+pub struct Error {
+    pub message: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TxIn {
+    pub prev_txid: str,
+    pub prev_index: u64,
+    pub signature: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TxOut {
+    pub address: str,
+    pub amount: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Tx {
+    pub version: u64,
+    pub inputs: Vec<TxIn>,
+    pub outputs: Vec<TxOut>,
+    pub locktime: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Coinbase {
+    pub height: u64,
+    pub address: str,
+    pub amount: u64,
+    pub extra: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BlockIndex {
+    pub height: u64,
+    pub hash: str,
+    pub timestamp: u64,
+    pub target: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Utxo {
+    pub txid: str,
+    pub index: u64,
+    pub address: str,
+    pub amount: u64,
+    pub height: u64,
+    pub coinbase: bool,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Block {
+    pub version: u64,
+    pub prev_hash: str,
+    pub height: u64,
+    pub timestamp: u64,
+    pub target: u64,
+    pub nonce: u64,
+    pub seed_hash: str,
+    pub tx_root: str,
+    pub hash: str,
+    pub coinbase: Coinbase,
+    pub transactions: Vec<Tx>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ChainState {
+    pub version: u64,
+    pub genesis_hash: str,
+    pub height: u64,
+    pub tip_hash: str,
+    pub total_supply: u64,
+    pub initial_target: u64,
+    pub utxos: Vec<Utxo>,
+    pub mempool: Vec<Tx>,
+    pub history: Vec<BlockIndex>,
+}
+
+pub fn all_hex(s: str) -> bool {
+    if s.len() == 0u64 { return false }
+    for i in 0..s.len() {
+        let c: u8 = s.byte(i)
+        let ok: bool = (c >= 48u8 && c <= 57u8) || (c >= 97u8 && c <= 102u8) || (c >= 65u8 && c <= 70u8)
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn sha256_hex(text: str) -> str {
+    let data: Vec<u8> = std.bytes.of_str(text)
+    let digest: [u8; 32] = std.crypto.sha256(data)
+    std.enc.hex_str(digest)
+}
+
+pub fn pubkey_hex(seed: [u8; 32]) -> str {
+    let pk: [u8; 32] = std.crypto.ed25519_public(seed)
+    std.enc.hex_str(pk)
+}
+
+pub fn address_from_pubkey(pk_hex: str) -> str {
+    let checksum: str = sha256_hex("CONSOLE-ADDR-v1\n${pk_hex}")[0..8].clone()
+    "console1${pk_hex}${checksum}"
+}
+
+pub fn valid_address(addr: str) -> bool {
+    if !addr.starts_with("console1") { return false }
+    if addr.len() != 80u64 { return false }
+    let pk: str = addr[8..72].clone()
+    let ck: str = addr[72..80].clone()
+    if !all_hex(pk) || !all_hex(ck) { return false }
+    let expect: str = sha256_hex("CONSOLE-ADDR-v1\n${pk}")[0..8].clone()
+    expect == ck
+}
+
+pub fn pubkey_of_address(addr: str) -> Result<str, Error> {
+    if !valid_address(addr) {
+        return .Err(Error { message: "invalid CONSOLE address" })
+    }
+    .Ok(addr[8..72].clone())
+}
+
+pub fn address_from_seed(seed: [u8; 32]) -> str {
+    address_from_pubkey(pubkey_hex(seed))
+}
+
+pub fn block_subsidy(height: u64) -> u64 {
+    if height == 0u64 { return 0u64 }
+    let halvings: u64 = height / HALVING_INTERVAL
+    if halvings >= 10u64 { return TAIL_SUBSIDY }
+    let shifted: u64 = INITIAL_SUBSIDY >> halvings.to_u32()
+    if shifted < TAIL_SUBSIDY { TAIL_SUBSIDY } else { shifted }
+}
+
+pub fn sign_hex(seed: [u8; 32], message: str) -> str {
+    let msg: Vec<u8> = std.bytes.of_str(message)
+    let sig: [u8; 64] = std.crypto.ed25519_sign_bytes(seed, msg)
+    std.enc.hex_str(sig)
+}
+
+pub fn verify_hex_signature(pubkey_hex: str, message: str, signature_hex: str) -> bool {
+    if pubkey_hex.len() != 64u64 || signature_hex.len() != 128u64 { return false }
+    if !all_hex(pubkey_hex) || !all_hex(signature_hex) { return false }
+    let pk: [u8; 32] = [0u8; 32]
+    let pk_len: u64 = std.enc.hex_decode(pubkey_hex, mut pk) ?? 0u64
+    if pk_len != 32u64 { return false }
+    let sig: [u8; 64] = [0u8; 64]
+    let sig_len: u64 = std.enc.hex_decode(signature_hex, mut sig) ?? 0u64
+    if sig_len != 64u64 { return false }
+    let msg: Vec<u8> = std.bytes.of_str(message)
+    std.crypto.ed25519_verify_bytes(pk, msg, sig) == .Valid
+}
+
+pub fn tx_body(tx: Tx) -> str {
+    let s: str = std.text.with_capacity(256u64 + tx.inputs.len() * 96u64 + tx.outputs.len() * 96u64)
+    s.push("CONSOLE-TX-v1\nversion=${tx.version}\nlocktime=${tx.locktime}\n")
+    for i in 0..tx.inputs.len() {
+        s.push("in ${tx.inputs[i].prev_txid}:${tx.inputs[i].prev_index}\n")
+    }
+    for j in 0..tx.outputs.len() {
+        s.push("out ${tx.outputs[j].address}:${tx.outputs[j].amount}\n")
+    }
+    s
+}
+
+pub fn txid(tx: Tx) -> str {
+    sha256_hex(tx_body(tx))
+}
+
+pub fn tx_sighash(tx: Tx) -> str {
+    sha256_hex("CONSOLE-TXSIG-v1\n${tx_body(tx)}")
+}
+
+pub fn coinbase_id(cb: Coinbase) -> str {
+    sha256_hex("CONSOLE-CB-v1\nheight=${cb.height}\naddress=${cb.address}\namount=${cb.amount}\nextra=${cb.extra}\n")
+}
+
+pub fn tx_root(cb: Coinbase, txs: Vec<Tx>) -> str {
+    let s: str = std.text.with_capacity(128u64 + txs.len() * 65u64)
+    s.push("CONSOLE-TXROOT-v1\n")
+    s.push(coinbase_id(cb))
+    s.push("\n")
+    for i in 0..txs.len() {
+        s.push(txid(txs[i]))
+        s.push("\n")
+    }
+    sha256_hex(s)
+}
+
+fn push_hex32(mut b: std.bytes.Bytes, hex: str) -> bool {
+    if hex.len() != 64u64 || !all_hex(hex) { return false }
+    let raw: [u8; 32] = [0u8; 32]
+    let n: u64 = std.enc.hex_decode(hex, mut raw) ?? 0u64
+    if n != 32u64 { return false }
+    b.push_bytes(raw)
+    true
+}
+
+/// 91-byte header blob; RandomX miners write the 4-byte nonce at offset 39 (little-endian).
+pub fn header_blob(version: u64, timestamp: u64, prev_hash: str, nonce: u64,
+                   height: u64, target: u64, tx_root_hex: str) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+    b.push_byte(version.to_u8())
+    b.push_u32_le((timestamp & 0xFFFF_FFFFu64).to_u32())
+    let _ = push_hex32(mut b, prev_hash)
+    b.push_u16_le(0u16)
+    b.push_u32_le((nonce & 0xFFFF_FFFFu64).to_u32())
+    b.push_u64_le(height)
+    b.push_u64_le(target)
+    let _ = push_hex32(mut b, tx_root_hex)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+pub fn block_header_blob(block: Block) -> Vec<u8> {
+    header_blob(block.version, block.timestamp, block.prev_hash, block.nonce,
+                block.height, block.target, block.tx_root)
+}
+
+pub fn tx_output_total(tx: Tx) -> u64 {
+    let total: u64 = 0u64
+    for i in 0..tx.outputs.len() {
+        total = total + tx.outputs[i].amount
+    }
+    total
+}
+
+pub fn valid_tx_shape(tx: Tx) -> Result<(), Error> {
+    if tx.version != 1u64 { return .Err(Error { message: "unsupported tx version" }) }
+    if tx.inputs.len() == 0u64 { return .Err(Error { message: "tx has no inputs" }) }
+    if tx.outputs.len() == 0u64 { return .Err(Error { message: "tx has no outputs" }) }
+    if tx.inputs.len() > 4096u64 || tx.outputs.len() > 4096u64 {
+        return .Err(Error { message: "tx too large" })
+    }
+    for i in 0..tx.inputs.len() {
+        let inp: TxIn = tx.inputs[i].clone()
+        if inp.prev_txid.len() != 64u64 || !all_hex(inp.prev_txid) {
+            return .Err(Error { message: "invalid input txid" })
+        }
+        if inp.signature.len() != 128u64 || !all_hex(inp.signature) {
+            return .Err(Error { message: "invalid input signature encoding" })
+        }
+    }
+    for j in 0..tx.outputs.len() {
+        let out: TxOut = tx.outputs[j].clone()
+        if out.amount == 0u64 { return .Err(Error { message: "zero-value output" }) }
+        if !valid_address(out.address) { return .Err(Error { message: "invalid output address" }) }
+    }
+    .Ok(())
+}

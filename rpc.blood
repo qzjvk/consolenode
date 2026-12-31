@@ -1,0 +1,507 @@
+/// JSON HTTP API and P2P endpoints for consolenode.
+namespace consolenode.rpc
+
+@derive(std.Json, Eq, Show)
+pub struct HealthBody {
+    pub ok: bool,
+    pub service: str,
+    pub version: str,
+    pub height: u64,
+    pub tip_hash: str,
+    pub genesis_hash: str,
+    pub target: u64,
+    pub total_supply: u64,
+    pub mempool: u64,
+    pub peers: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BalanceBody {
+    pub address: str,
+    pub confirmed: u64,
+    pub spendable: u64,
+    pub pending: u64,
+    pub height: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct UtxoListBody {
+    pub height: u64,
+    pub utxos: Vec<consolenode.spec.Utxo>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct MempoolBody {
+    pub height: u64,
+    pub txids: Vec<str>,
+    pub transactions: Vec<consolenode.spec.Tx>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct PeersBody {
+    pub peers: Vec<str>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct PeerAddBody {
+    pub url: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SubmitTxBody {
+    pub ok: bool,
+    pub txid: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BlockAcceptBody {
+    pub ok: bool,
+    pub accepted: bool,
+    pub height: u64,
+    pub tip_hash: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ErrorBody {
+    pub ok: bool,
+    pub error: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct PeerStatusBody {
+    pub service: str,
+    pub version: str,
+    pub genesis_hash: str,
+    pub height: u64,
+    pub tip_hash: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TxViewBody {
+    pub txid: str,
+    pub tx: consolenode.spec.Tx,
+    pub in_mempool: bool,
+    pub block_height: u64,
+    pub confirmations: u64,
+}
+
+@derive(http.Query)
+pub struct PeerQuery {
+    pub url: str,
+}
+
+pub fn harden(move r: http.Response) -> http.Response {
+    r.with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Referrer-Policy", "no-referrer")
+        .with_header("X-Frame-Options", "DENY")
+        .with_header("Cache-Control", "no-store")
+}
+
+pub fn json_response(status: u16, body: str) -> http.Response {
+    let r: http.Response = http.Response.text(status, body.clone())
+        .with_content_type("application/json; charset=utf-8")
+    harden(move r)
+}
+
+pub fn json_error(status: u16, message: str) -> http.Response {
+    let e = ErrorBody { ok: false, error: message.clone() }
+    json_response(status, std.json.encode(e))
+}
+
+fn decode_tx(req: http.Request) -> Result<consolenode.spec.Tx, str> {
+    let bytes: [u8] = req.body_bytes()
+    if bytes.len() > consolenode.spec.MAX_TX_BYTES { return .Err("request body too large") }
+    let txt_res: Result<str, std.Malformed> = try std.text.from_utf8(bytes.to_vec())
+    let text: str = match txt_res {
+        .Ok(v) => v,
+        .Err(_) => return .Err("body must be UTF-8"),
+    }
+    let dec: Result<consolenode.spec.Tx, std.json.Bad> = try std.json.decode<consolenode.spec.Tx>(text)
+    match dec {
+        .Ok(v) => .Ok(v),
+        .Err(_) => .Err("invalid tx JSON"),
+    }
+}
+
+fn decode_block(req: http.Request) -> Result<consolenode.spec.Block, str> {
+    let bytes: [u8] = req.body_bytes()
+    if bytes.len() > 4_194_304u64 { return .Err("request body too large") }
+    let txt_res: Result<str, std.Malformed> = try std.text.from_utf8(bytes.to_vec())
+    let text: str = match txt_res {
+        .Ok(v) => v,
+        .Err(_) => return .Err("body must be UTF-8"),
+    }
+    let dec: Result<consolenode.spec.Block, std.json.Bad> = try std.json.decode<consolenode.spec.Block>(text)
+    match dec {
+        .Ok(v) => .Ok(v),
+        .Err(_) => .Err("invalid block JSON"),
+    }
+}
+
+pub fn find_tx_in_block(block: consolenode.spec.Block, txid: str) -> Option<consolenode.spec.Tx> {
+    for i in 0..block.transactions.len() {
+        if consolenode.spec.txid(block.transactions[i].clone()) == txid {
+            return .Some(block.transactions[i].clone())
+        }
+    }
+    .None
+}
+
+fn block_by_height(state: std.sync.Shared<std.sync.Mutex<consolenode.node.NodeState>>, height: str) -> http.Response needs { std.sys.Fs } {
+    let h_opt: Option<u64> = try std.num.parse_u64(height.trim())
+    let h: u64 = match h_opt {
+        .Some(v) => v,
+        .None => return json_error(400u16, "invalid block height"),
+    }
+    let known: bool = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> bool {
+        h < ns.chain.history.len()
+    })
+    if !known { return json_error(404u16, "block not found") }
+    let dir: str = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> str {
+        ns.data_dir.clone()
+    })
+    let b_res: Result<consolenode.spec.Block, str> = consolenode.store.load_block(dir, h)
+    match b_res {
+        .Ok(b) => json_response(200u16, std.json.encode(b)),
+        .Err(_) => json_error(404u16, "block not found"),
+    }
+}
+
+@derive(http.Api)
+pub service NodeApi {
+    @http.get(path: "/health")
+    @http.request(req)
+    fn health(req: http.Request) -> http.Response
+
+    @http.get(path: "/v1/status")
+    @http.request(req)
+    fn status(req: http.Request) -> http.Response
+
+    @http.get(path: "/v1/balance/{address}")
+    @http.request(req)
+    fn balance(address: str, req: http.Request) -> http.Response
+
+    @http.get(path: "/v1/utxos/{address}")
+    @http.request(req)
+    fn utxos(address: str, req: http.Request) -> http.Response
+
+    @http.get(path: "/v1/block/{height}")
+    @http.request(req)
+    fn block(height: str, req: http.Request) -> http.Response
+
+    @http.get(path: "/v1/tx/{txid}")
+    @http.request(req)
+    fn tx(txid: str, req: http.Request) -> http.Response
+
+    @http.get(path: "/v1/mempool")
+    @http.request(req)
+    fn mempool(req: http.Request) -> http.Response
+
+    @http.post(path: "/v1/tx", status: 200, max_body: 1048576)
+    @http.request(req)
+    fn submit_tx(req: http.Request) -> http.Response
+
+    @http.get(path: "/v1/peers")
+    @http.request(req)
+    fn peers(req: http.Request) -> http.Response
+
+    @http.post(path: "/v1/peers", status: 200, max_body: 1024)
+    @http.request(req)
+    fn add_peer(req: http.Request) -> http.Response
+
+    @http.get(path: "/p2p/status")
+    @http.request(req)
+    fn p2p_status(req: http.Request) -> http.Response
+
+    @http.get(path: "/p2p/block/{height}")
+    @http.request(req)
+    fn p2p_block(height: str, req: http.Request) -> http.Response
+
+    @http.post(path: "/p2p/block", status: 200, max_body: 4194304)
+    @http.request(req)
+    fn p2p_submit_block(req: http.Request) -> http.Response
+
+    @http.post(path: "/p2p/tx", status: 200, max_body: 1048576)
+    @http.request(req)
+    fn p2p_submit_tx(req: http.Request) -> http.Response
+
+    @http.get(path: "/")
+    @http.request(req)
+    fn root(req: http.Request) -> http.Response
+}
+
+pub layer NodeApiLive(move state: std.sync.Shared<std.sync.Mutex<consolenode.node.NodeState>>): NodeApi
+    needs { std.sys.Fs, std.sys.Clock, consolenode.rx.RandomX } {
+    fn health(req: http.Request) -> http.Response {
+        let _ = req
+        let body = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> HealthBody {
+            let last_target: u64 = ns.chain.history[ns.chain.history.len() - 1u64].target
+            HealthBody {
+                ok: true,
+                service: "consolenode".clone(),
+                version: consolenode.spec.VERSION.clone(),
+                height: ns.chain.height,
+                tip_hash: ns.chain.tip_hash.clone(),
+                genesis_hash: ns.chain.genesis_hash.clone(),
+                target: last_target,
+                total_supply: ns.chain.total_supply,
+                mempool: ns.chain.mempool.len(),
+                peers: ns.peers.len(),
+            }
+        })
+        json_response(200u16, std.json.encode(body))
+    }
+
+    fn status(req: http.Request) -> http.Response {
+        let _ = req
+        let body = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> HealthBody {
+            let last_target: u64 = ns.chain.history[ns.chain.history.len() - 1u64].target
+            HealthBody {
+                ok: true,
+                service: "consolenode".clone(),
+                version: consolenode.spec.VERSION.clone(),
+                height: ns.chain.height,
+                tip_hash: ns.chain.tip_hash.clone(),
+                genesis_hash: ns.chain.genesis_hash.clone(),
+                target: last_target,
+                total_supply: ns.chain.total_supply,
+                mempool: ns.chain.mempool.len(),
+                peers: ns.peers.len(),
+            }
+        })
+        json_response(200u16, std.json.encode(body))
+    }
+
+    fn balance(address: str, req: http.Request) -> http.Response {
+        let _ = req
+        if !consolenode.spec.valid_address(address) {
+            return json_error(400u16, "invalid CONSOLE address")
+        }
+        let body: BalanceBody = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> BalanceBody {
+            let b = consolenode.chain.balance_for(ns.chain, address.clone())
+            BalanceBody {
+                address: address.clone(),
+                confirmed: b.0,
+                spendable: b.1,
+                pending: b.2,
+                height: ns.chain.height,
+            }
+        })
+        json_response(200u16, std.json.encode(body))
+    }
+
+    fn utxos(address: str, req: http.Request) -> http.Response {
+        let _ = req
+        if !consolenode.spec.valid_address(address) {
+            return json_error(400u16, "invalid CONSOLE address")
+        }
+        let body: UtxoListBody = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> UtxoListBody {
+            UtxoListBody {
+                height: ns.chain.height,
+                utxos: consolenode.chain.utxos_for(ns.chain, address.clone()),
+            }
+        })
+        json_response(200u16, std.json.encode(body))
+    }
+
+    fn block(height: str, req: http.Request) -> http.Response {
+        let _ = req
+        block_by_height(state, height)
+    }
+
+    fn tx(txid: str, req: http.Request) -> http.Response {
+        let _ = req
+        if txid.len() != 64u64 || !consolenode.spec.all_hex(txid) {
+            return json_error(400u16, "invalid txid")
+        }
+        // check mempool first
+        let mem_tx: Option<consolenode.spec.Tx> = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> Option<consolenode.spec.Tx> {
+            for i in 0..ns.chain.mempool.len() {
+                if consolenode.spec.txid(ns.chain.mempool[i].clone()) == txid {
+                    return .Some(ns.chain.mempool[i].clone())
+                }
+            }
+            .None
+        })
+        match mem_tx {
+            .Some(t) => {
+                let view = TxViewBody { txid: txid.clone(), tx: t, in_mempool: true, block_height: 0u64, confirmations: 0u64 }
+                return json_response(200u16, std.json.encode(view))
+            },
+            .None => (),
+        }
+        let info: (str, u64, u64) = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> (str, u64, u64) {
+            (ns.data_dir.clone(), ns.chain.height, ns.chain.height + 1u64)
+        })
+        let dir: str = info.0
+        let tip: u64 = info.1
+        let h: u64 = tip
+        loop {
+            let b_res: Result<consolenode.spec.Block, str> = consolenode.store.load_block(dir.clone(), h)
+            match b_res {
+                .Ok(b) => {
+                    let found: Option<consolenode.spec.Tx> = find_tx_in_block(b, txid.clone())
+                    match found {
+                        .Some(t) => {
+                            let view = TxViewBody { txid: txid.clone(), tx: t, in_mempool: false, block_height: h, confirmations: tip - h + 1u64 }
+                            return json_response(200u16, std.json.encode(view))
+                        },
+                        .None => (),
+                    }
+                },
+                .Err(_) => (),
+            }
+            if h == 0u64 { break }
+            h = h - 1u64
+        }
+        json_error(404u16, "transaction not found")
+    }
+
+    fn mempool(req: http.Request) -> http.Response {
+        let _ = req
+        let body: MempoolBody = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> MempoolBody {
+            let ids: Vec<str> = []
+            for i in 0..ns.chain.mempool.len() {
+                ids.push(consolenode.spec.txid(ns.chain.mempool[i].clone()))
+            }
+            MempoolBody { height: ns.chain.height, txids: ids, transactions: ns.chain.mempool.clone() }
+        })
+        json_response(200u16, std.json.encode(body))
+    }
+
+    fn submit_tx(req: http.Request) -> http.Response {
+        let dec: Result<consolenode.spec.Tx, str> = decode_tx(req)
+        let tx: consolenode.spec.Tx = match dec {
+            .Ok(v) => v,
+            .Err(err) => return json_error(400u16, err),
+        }
+        let res: Result<str, str> = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> Result<str, str> {
+            consolenode.node.submit_tx(mut ns, tx.clone())
+        })
+        match res {
+            .Ok(id) => {
+                let body = SubmitTxBody { ok: true, txid: id }
+                json_response(200u16, std.json.encode(body))
+            },
+            .Err(err) => json_error(400u16, err),
+        }
+    }
+
+    fn peers(req: http.Request) -> http.Response {
+        let _ = req
+        let body: PeersBody = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> PeersBody {
+            PeersBody { peers: ns.peers.clone() }
+        })
+        json_response(200u16, std.json.encode(body))
+    }
+
+    fn add_peer(req: http.Request) -> http.Response {
+        let bytes: [u8] = req.body_bytes()
+        let txt_res: Result<str, std.Malformed> = try std.text.from_utf8(bytes.to_vec())
+        let text: str = match txt_res {
+            .Ok(v) => v,
+            .Err(_) => return json_error(400u16, "body must be UTF-8"),
+        }
+        let dec: Result<PeerAddBody, std.json.Bad> = try std.json.decode<PeerAddBody>(text)
+        let pb: PeerAddBody = match dec {
+            .Ok(v) => v,
+            .Err(_) => return json_error(400u16, "invalid peer JSON"),
+        }
+        let url: str = pb.url.trim().clone()
+        if !url.starts_with("http://") && !url.starts_with("https://") {
+            return json_error(400u16, "peer url must start with http:// or https://")
+        }
+        let body: PeersBody = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> PeersBody {
+            let mut_found: bool = false
+            for i in 0..ns.peers.len() {
+                if ns.peers[i] == url { mut_found = true }
+            }
+            if !mut_found { ns.peers.push(url.clone()) }
+            PeersBody { peers: ns.peers.clone() }
+        })
+        json_response(200u16, std.json.encode(body))
+    }
+
+    fn p2p_status(req: http.Request) -> http.Response {
+        let _ = req
+        let body: PeerStatusBody = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> PeerStatusBody {
+            PeerStatusBody {
+                service: "consolenode".clone(),
+                version: consolenode.spec.VERSION.clone(),
+                genesis_hash: ns.chain.genesis_hash.clone(),
+                height: ns.chain.height,
+                tip_hash: ns.chain.tip_hash.clone(),
+            }
+        })
+        json_response(200u16, std.json.encode(body))
+    }
+
+    fn p2p_block(height: str, req: http.Request) -> http.Response {
+        let _ = req
+        block_by_height(state, height)
+    }
+
+    fn p2p_submit_block(req: http.Request) -> http.Response {
+        let dec: Result<consolenode.spec.Block, str> = decode_block(req)
+        let blk: consolenode.spec.Block = match dec {
+            .Ok(v) => v,
+            .Err(err) => return json_error(400u16, err),
+        }
+        let now: u64 = consolenode.node.now_seconds()
+        let res: Result<bool, str> = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> Result<bool, str> {
+            consolenode.node.accept_block(mut ns, blk.clone(), now)
+        })
+        match res {
+            .Ok(accepted) => {
+                let info: (u64, str) = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> (u64, str) {
+                    (ns.chain.height, ns.chain.tip_hash.clone())
+                })
+                let body = BlockAcceptBody { ok: true, accepted: accepted, height: info.0, tip_hash: info.1 }
+                json_response(200u16, std.json.encode(body))
+            },
+            .Err(err) => json_error(400u16, err),
+        }
+    }
+
+    fn p2p_submit_tx(req: http.Request) -> http.Response {
+        let dec: Result<consolenode.spec.Tx, str> = decode_tx(req)
+        let tx: consolenode.spec.Tx = match dec {
+            .Ok(v) => v,
+            .Err(err) => return json_error(400u16, err),
+        }
+        let res: Result<str, str> = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> Result<str, str> {
+            consolenode.node.submit_tx(mut ns, tx.clone())
+        })
+        match res {
+            .Ok(id) => {
+                let body = SubmitTxBody { ok: true, txid: id }
+                json_response(200u16, std.json.encode(body))
+            },
+            .Err(err) => json_error(400u16, err),
+        }
+    }
+
+    fn root(req: http.Request) -> http.Response {
+        let _ = req
+        let body = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> HealthBody {
+            let last_target: u64 = ns.chain.history[ns.chain.history.len() - 1u64].target
+            HealthBody {
+                ok: true,
+                service: "consolenode".clone(),
+                version: consolenode.spec.VERSION.clone(),
+                height: ns.chain.height,
+                tip_hash: ns.chain.tip_hash.clone(),
+                genesis_hash: ns.chain.genesis_hash.clone(),
+                target: last_target,
+                total_supply: ns.chain.total_supply,
+                mempool: ns.chain.mempool.len(),
+                peers: ns.peers.len(),
+            }
+        })
+        json_response(200u16, std.json.encode(body))
+    }
+}
+
+pub fn client_cfg() -> http.ClientReactorConfig {
+    http.ClientReactorConfig { allow_http: true, allow_private_ips: true, max_idle_per_host: 2u64 }
+}

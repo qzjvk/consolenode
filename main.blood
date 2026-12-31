@@ -1,0 +1,181 @@
+/// consolenode: CONSOLE RandomX proof-of-work node, Stratum pool and JSON RPC.
+namespace consolenode
+
+const HELP: str = "consolenode ${consolenode.spec.VERSION} — CONSOLE full node (RandomX PoW)\n\nusage: consolenode <command> [options]\n\n  run     [--data DIR] [--port 18081] [--bind 127.0.0.1] [--stratum-port 3333]\n          [--stratum-bind 127.0.0.1] [--peer URL]... [--poll-ms 5000]\n  init    [--data DIR]        create the genesis block and chain state\n  status  [--data DIR]        print local chain summary as JSON\n  version                     print version\n  help                        show this help\n\nEnvironment: CONSOLE_DATA, CONSOLE_PORT, CONSOLE_BIND, CONSOLE_STRATUM_PORT,\nCONSOLE_STRATUM_BIND, CONSOLE_PEERS (comma-separated http://host:port), CONSOLE_POLL_MS.\n"
+
+fn out(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(text) ?? ()
+}
+
+fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
+    std.sys.Env.var_non_empty(name) ?? fallback.clone()
+}
+
+fn parse_u16_env(s: str, fallback: u16) -> u16 {
+    let n: u64 = std.num.parse_u64(s.trim()) ?? 0u64
+    if n == 0u64 || n > 65535u64 { fallback } else { n.to_u16() }
+}
+
+fn parse_u64_env(s: str, fallback: u64) -> u64 {
+    let n: u64 = std.num.parse_u64(s.trim()) ?? 0u64
+    if n == 0u64 { fallback } else { n }
+}
+
+fn print_status(st: consolenode.spec.ChainState) needs { std.sys.Stdio } {
+    let last: consolenode.spec.BlockIndex = st.history[st.history.len() - 1u64].clone()
+    out("{\"ok\":true,\"service\":\"consolenode\",\"version\":\"${consolenode.spec.VERSION}\",\"height\":${st.height},\"tip_hash\":\"${st.tip_hash}\",\"genesis_hash\":\"${st.genesis_hash}\",\"target\":${last.target},\"total_supply\":${st.total_supply},\"utxos\":${st.utxos.len()},\"mempool\":${st.mempool.len()}}\n")
+}
+
+fn score_loop(move shared: std.sync.Shared<std.sync.Mutex<consolenode.node.NodeState>>, port: u16, opts: http.ServeOptions,
+              stratum_port: u16, stratum_bind_any: bool, poll_ms: u64) -> u8
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, consolenode.rx.RandomX, std.tasks.Tasks, http.Client, http.App } {
+    // Start background stratum + p2p tasks, then serve HTTP (App provided by caller scope).
+    defer std.sync.Shared.release_mutex(move shared)
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        tasks.push_linear(fork {
+            let s: std.sync.Shared<std.sync.Mutex<consolenode.node.NodeState>> = shared.share()
+            defer std.sync.Shared.release_mutex(move s)
+            let r: Result<(), str> = consolenode.stratum.serve(mut s, stratum_port, stratum_bind_any)
+            match r {
+                .Ok(()) => (),
+                .Err(err) => { std.sys.Stdio.eprintln("stratum: ${err}") },
+            }
+        })
+        tasks.push_linear(fork {
+            let s: std.sync.Shared<std.sync.Mutex<consolenode.node.NodeState>> = shared.share()
+            defer std.sync.Shared.release_mutex(move s)
+            consolenode.p2p.run_loop(mut s, poll_ms)
+        })
+        try {
+            http.serve_with(port, opts, { _ => .Continue })?
+        } catch {
+            _ => { out("http server error\n") },
+        }
+        Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move tasks) { move t => t.join_ok() }
+    }
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host,
+        std.tasks.PoolTasks,
+        tls.Unaudited,
+        http.DnsLookup,
+        http.Client.Reactor(consolenode.rpc.client_cfg()),
+        consolenode.rx.RandomX,
+    } {
+        let args: Vec<str> = std.os.args()
+        if args.len() == 0u64 {
+            out(HELP)
+            return 1u8
+        }
+        let cmd: str = args[0].clone()
+        if cmd == "help" || cmd == "--help" || cmd == "-h" {
+            out(HELP)
+            return 0u8
+        }
+        if cmd == "version" || cmd == "--version" || cmd == "-V" {
+            out("consolenode ${consolenode.spec.VERSION}\n")
+            return 0u8
+        }
+        let mut_data: str = env_or("CONSOLE_DATA", "data")
+        let mut_port: u16 = parse_u16_env(env_or("CONSOLE_PORT", "18081"), 18081u16)
+        let mut_bind: str = env_or("CONSOLE_BIND", "127.0.0.1")
+        let mut_stratum_port: u16 = parse_u16_env(env_or("CONSOLE_STRATUM_PORT", "3333"), 3333u16)
+        let mut_stratum_bind: str = env_or("CONSOLE_STRATUM_BIND", "127.0.0.1")
+        let mut_poll_ms: u64 = parse_u64_env(env_or("CONSOLE_POLL_MS", "5000"), 5000u64)
+        let peers: Vec<str> = []
+        let env_peers: str = env_or("CONSOLE_PEERS", "")
+        if env_peers.len() > 0u64 {
+            let parts: Vec<str> = env_peers.split(",")
+            for i in 0..parts.len() {
+                let p: str = parts[i].trim().clone()
+                if p.len() > 0u64 { peers.push(p) }
+            }
+        }
+        let i: u64 = 1u64
+        while i < args.len() {
+            let a: str = args[i].clone()
+            if a == "--data" && i + 1u64 < args.len() {
+                mut_data = args[i + 1u64].clone()
+                i = i + 2u64
+            } else if a == "--port" && i + 1u64 < args.len() {
+                mut_port = parse_u16_env(args[i + 1u64].clone(), 18081u16)
+                i = i + 2u64
+            } else if a == "--bind" && i + 1u64 < args.len() {
+                mut_bind = args[i + 1u64].clone()
+                i = i + 2u64
+            } else if a == "--stratum-port" && i + 1u64 < args.len() {
+                mut_stratum_port = parse_u16_env(args[i + 1u64].clone(), 3333u16)
+                i = i + 2u64
+            } else if a == "--stratum-bind" && i + 1u64 < args.len() {
+                mut_stratum_bind = args[i + 1u64].clone()
+                i = i + 2u64
+            } else if (a == "--peer" || a == "--add-peer") && i + 1u64 < args.len() {
+                peers.push(args[i + 1u64].clone())
+                i = i + 2u64
+            } else if a == "--poll-ms" && i + 1u64 < args.len() {
+                mut_poll_ms = parse_u64_env(args[i + 1u64].clone(), 5000u64)
+                i = i + 2u64
+            } else { i = i + 1u64 }
+        }
+        let pow: consolenode.pow.Engine = consolenode.pow.engine_new()
+        if cmd == "init" {
+            let st_res: Result<consolenode.spec.ChainState, str> = consolenode.store.init_chain(mut pow, mut_data.clone(), true, consolenode.spec.INITIAL_TARGET)
+            match st_res {
+                .Ok(st) => {
+                    out("initialized CONSOLE chain at ${mut_data}: height=${st.height} genesis=${st.genesis_hash}\n")
+                    consolenode.pow.release(mut pow)
+                    return 0u8
+                },
+                .Err(err) => {
+                    out("init failed: ${err}\n")
+                    consolenode.pow.release(mut pow)
+                    return 1u8
+                },
+            }
+        }
+        if cmd == "status" {
+            let st_res: Result<consolenode.spec.ChainState, str> = consolenode.store.init_chain(mut pow, mut_data.clone(), false, consolenode.spec.INITIAL_TARGET)
+            match st_res {
+                .Ok(st) => {
+                    print_status(st)
+                    consolenode.pow.release(mut pow)
+                    return 0u8
+                },
+                .Err(err) => {
+                    out("status failed: ${err}\n")
+                    consolenode.pow.release(mut pow)
+                    return 1u8
+                },
+            }
+        }
+        if cmd != "run" {
+            out("unknown command '${cmd}'\n${HELP}")
+            consolenode.pow.release(mut pow)
+            return 1u8
+        }
+        let st_res: Result<consolenode.spec.ChainState, str> = consolenode.store.init_chain(mut pow, mut_data.clone(), true, consolenode.spec.INITIAL_TARGET)
+        let st: consolenode.spec.ChainState = match st_res {
+            .Ok(v) => v,
+            .Err(err) => {
+                out("cannot load chain: ${err}\n")
+                consolenode.pow.release(mut pow)
+                return 1u8
+            },
+        }
+        let state = consolenode.node.new_state(st, mut_data.clone(), pow, peers)
+        let shared: std.sync.Shared<std.sync.Mutex<consolenode.node.NodeState>> = std.sync.Shared.new_mutex(move state)
+        let bind_any: bool = mut_bind == "0.0.0.0"
+        let stratum_bind_any: bool = mut_stratum_bind == "0.0.0.0"
+        provide {
+            consolenode.rpc.NodeApiLive(shared.share()),
+            consolenode.rpc.NodeApi.Http.App,
+        } {
+            score_loop(move shared, mut_port, http.ServeOptions { addr: if bind_any { http.ANY_ADDR } else { http.LOOPBACK } },
+                       mut_stratum_port, stratum_bind_any, mut_poll_ms)
+        }
+    }
+}

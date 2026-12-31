@@ -1,0 +1,86 @@
+/// RandomX proof-of-work with a reusable epoch cache.
+namespace consolenode.pow
+
+pub struct Engine {
+    pub flags: i32,
+    pub cache_raw: u64,
+    pub seed_hex: str,
+}
+
+pub fn clone_engine(e: Engine) -> Engine {
+    Engine { flags: e.flags, cache_raw: e.cache_raw, seed_hex: e.seed_hex.clone() }
+}
+
+pub fn engine_new() -> Engine needs { consolenode.rx.RandomX } {
+    Engine { flags: consolenode.rx.RandomX.get_flags(), cache_raw: 0u64, seed_hex: "" }
+}
+
+fn seed_bytes(seed_hex: str) -> Result<[u8; 32], str> {
+    if seed_hex.len() != 64u64 || !consolenode.spec.all_hex(seed_hex) {
+        return .Err("invalid RandomX seed hash")
+    }
+    let out: [u8; 32] = [0u8; 32]
+    let n: u64 = std.enc.hex_decode(seed_hex, mut out) ?? 0u64
+    if n != 32u64 { return .Err("invalid RandomX seed hash") }
+    .Ok(out)
+}
+
+pub fn ensure_seed(mut e: Engine, seed_hex: str) -> Result<(), str> needs { consolenode.rx.RandomX } {
+    if e.cache_raw != 0u64 && e.seed_hex == seed_hex { return .Ok(()) }
+    let seed: [u8; 32] = match seed_bytes(seed_hex) {
+        .Ok(v) => v,
+        .Err(err) => return .Err(err),
+    }
+    if e.cache_raw != 0u64 {
+        consolenode.rx.RandomX.release_cache(consolenode.rx.Cache.from_raw(e.cache_raw))
+        e.cache_raw = 0u64
+    }
+    let cache_opt: Option<consolenode.rx.Cache> = consolenode.rx.RandomX.alloc_cache(e.flags)
+    let cache: consolenode.rx.Cache = match cache_opt {
+        .Some(c) => c,
+        .None => return .Err("RandomX cache allocation failed (need ~256 MiB RAM)"),
+    }
+    consolenode.rx.RandomX.init_cache(cache, seed)
+    e.cache_raw = cache.to_raw()
+    e.seed_hex = seed_hex.clone()
+    .Ok(())
+}
+
+pub fn hash_blob(mut e: Engine, seed_hex: str, blob: [u8]) -> Result<[u8; 32], str> needs { consolenode.rx.RandomX } {
+    let s: Result<(), str> = ensure_seed(mut e, seed_hex)
+    match s {
+        .Ok(()) => (),
+        .Err(err) => return .Err(err),
+    }
+    let cache: consolenode.rx.Cache = consolenode.rx.Cache.from_raw(e.cache_raw)
+    let vm_opt: Option<consolenode.rx.Vm> = consolenode.rx.RandomX.create_vm(e.flags, cache, Option.None)
+    let vm: consolenode.rx.Vm = match vm_opt {
+        .Some(v) => v,
+        .None => return .Err("RandomX VM creation failed"),
+    }
+    let out: [u8; 32] = [0u8; 32]
+    consolenode.rx.RandomX.calculate_hash(vm, blob, mut out)
+    consolenode.rx.RandomX.destroy_vm(vm)
+    .Ok(out)
+}
+
+pub fn hash_hex(mut e: Engine, seed_hex: str, blob: [u8]) -> Result<str, str> needs { consolenode.rx.RandomX } {
+    let h: Result<[u8; 32], str> = hash_blob(mut e, seed_hex, blob)
+    match h {
+        .Ok(v) => .Ok(std.enc.hex_str(v)),
+        .Err(err) => .Err(err),
+    }
+}
+
+pub fn target_met(hash: [u8; 32], target: u64) -> bool {
+    if target == 0u64 { return false }
+    let value: u64 = std.bytes.load_u64_le(hash, 24u64)
+    value < target
+}
+
+pub fn release(mut e: Engine) needs { consolenode.rx.RandomX } {
+    if e.cache_raw != 0u64 {
+        consolenode.rx.RandomX.release_cache(consolenode.rx.Cache.from_raw(e.cache_raw))
+        e.cache_raw = 0u64
+    }
+}

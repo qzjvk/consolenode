@@ -1,0 +1,153 @@
+/// Peer-to-peer sync over HTTP: longest-chain pull, reorg rollback and mempool gossip.
+namespace consolenode.p2p
+
+fn join_url(base: str, path: str) -> str {
+    let trimmed: str = base.trim().clone()
+    let out: str = std.text.with_capacity(trimmed.len() + path.len() + 2u64)
+    out.push(trimmed)
+    if !trimmed.ends_with("/") { out.push("/") }
+    let p: str = path.trim().clone()
+    if p.starts_with("/") { out.push(p[1..p.len()]) } else { out.push(p) }
+    out
+}
+
+fn get_json<T: std.Json>(url: str) -> Result<T, str> needs { http.Client } {
+    let req: http.ClientRequest = http.ClientRequest.get(url)
+        .with_max_response_bytes(8_388_608u64)
+        .with_timeout(http.ClientTimeout { total_ms: 15_000u64 })
+    let res: Result<http.ClientResponse, http.ClientError> = try http.Client.execute(req)
+    let resp: http.ClientResponse = match res {
+        .Ok(r) => r,
+        .Err(e) => return .Err("request failed: ${e.describe()}"),
+    }
+    if !resp.is_ok() { return .Err("HTTP ${resp.status}") }
+    let txt_res: Result<str, http.ClientError> = try resp.text()
+    let text: str = match txt_res {
+        .Ok(v) => v,
+        .Err(_) => return .Err("response read failed"),
+    }
+    let dec: Result<T, std.json.Bad> = try std.json.decode<T>(text)
+    match dec {
+        .Ok(v) => .Ok(v),
+        .Err(_) => .Err("invalid JSON response"),
+    }
+}
+
+fn rollback_to(mut ns: consolenode.node.NodeState, fork_height: u64, now: u64) -> Result<(), str> needs { std.sys.Fs, consolenode.rx.RandomX } {
+    let pe: consolenode.pow.Engine = consolenode.pow.clone_engine(ns.pow)
+    let r: Result<consolenode.spec.ChainState, str> = consolenode.store.rebuild_to(mut pe, ns.data_dir.clone(), fork_height, now, ns.chain.initial_target)
+    ns.pow = pe
+    let st: consolenode.spec.ChainState = match r {
+        .Ok(v) => v,
+        .Err(err) => return .Err(err),
+    }
+    let s: Result<(), str> = consolenode.store.save_state(ns.data_dir.clone(), st.clone())
+    match s {
+        .Ok(()) => (),
+        .Err(err) => return .Err(err),
+    }
+    ns.chain = st
+    .Ok(())
+}
+
+pub fn sync_peer(mut state: std.sync.Shared<std.sync.Mutex<consolenode.node.NodeState>>, peer: str, now: u64) -> Result<u64, str>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, consolenode.rx.RandomX } {
+    let status: consolenode.rpc.PeerStatusBody = match get_json<consolenode.rpc.PeerStatusBody>(join_url(peer.clone(), "/p2p/status")) {
+        .Ok(v) => v,
+        .Err(err) => return .Err(err),
+    }
+    if status.genesis_hash != std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> str {
+        ns.chain.genesis_hash.clone()
+    }) {
+        return .Err("peer is on a different chain (genesis mismatch)")
+    }
+    let local_height: u64 = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> u64 { ns.chain.height })
+    if status.height == local_height && status.tip_hash == std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> str { ns.chain.tip_hash.clone() }) {
+        return .Ok(0u64)
+    }
+    // find highest common block (fork point)
+    let comp_height: u64 = if local_height < status.height { local_height } else { status.height }
+    let fork: u64 = 0u64
+    let found: bool = false
+    let h: u64 = comp_height
+    loop {
+        let local_hash: str = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> str {
+            if h < ns.chain.history.len() { ns.chain.history[h].hash.clone() } else { "".clone() }
+        })
+        let peer_block_res: Result<consolenode.spec.Block, str> = get_json<consolenode.spec.Block>(
+            join_url(peer.clone(), "/p2p/block/${h}")
+        )
+        match peer_block_res {
+            .Ok(pb) => {
+                if pb.hash == local_hash {
+                    fork = h
+                    found = true
+                    break
+                }
+            },
+            .Err(_) => (),
+        }
+        if h == 0u64 { break }
+        h = h - 1u64
+    }
+    if !found { return .Err("no common ancestor with peer") }
+    // roll back local chain to fork if needed
+    if fork < local_height {
+        let res: Result<(), str> = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> Result<(), str> {
+            rollback_to(mut ns, fork, now)
+        })
+        match res {
+            .Ok(()) => (),
+            .Err(err) => return .Err(err),
+        }
+    }
+    let applied: u64 = 0u64
+    let next_h: u64 = fork + 1u64
+    while next_h <= status.height {
+        let b_res: Result<consolenode.spec.Block, str> = get_json<consolenode.spec.Block>(
+            join_url(peer.clone(), "/p2p/block/${next_h}")
+        )
+        let block: consolenode.spec.Block = match b_res {
+            .Ok(v) => v,
+            .Err(err) => return .Err(err),
+        }
+        let acc_res: Result<bool, str> = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> Result<bool, str> {
+            consolenode.node.accept_block(mut ns, block.clone(), now)
+        })
+        match acc_res {
+            .Ok(acc) => { if acc { applied = applied + 1u64 } },
+            .Err(err) => return .Err(err),
+        }
+        next_h = next_h + 1u64
+    }
+    .Ok(applied)
+}
+
+pub fn sync_once(mut state: std.sync.Shared<std.sync.Mutex<consolenode.node.NodeState>>, now: u64) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio, consolenode.rx.RandomX } {
+    let peers: Vec<str> = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> Vec<str> {
+        ns.peers.clone()
+    })
+    for i in 0..peers.len() {
+        let peer: str = peers[i].clone()
+        let r: Result<u64, str> = sync_peer(mut state, peer.clone(), now)
+        match r {
+            .Ok(n) => {
+                if n > 0u64 {
+                    std.sys.Stdio.write_out("p2p: synced ${n} block(s) from ${peer}\n") ?? ()
+                }
+            },
+            .Err(err) => {
+                std.sys.Stdio.write_out("p2p: ${peer}: ${err}\n") ?? ()
+            },
+        }
+    }
+}
+
+pub fn run_loop(mut state: std.sync.Shared<std.sync.Mutex<consolenode.node.NodeState>>, poll_ms: u64) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio, consolenode.rx.RandomX, std.tasks.Tasks } {
+    loop {
+        std.time.sleep(std.time.millis(poll_ms.to_i64()))
+        let now: u64 = consolenode.node.now_seconds()
+        sync_once(mut state, now)
+        if false { break }
+    }
+}

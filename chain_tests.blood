@@ -1,0 +1,84 @@
+namespace consolenode.chain
+
+fn tseed(n: u8) -> [u8; 32] {
+    let s: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { s[i] = (n + i.to_u8()) }
+    s
+}
+
+fn signed_tx(seed: [u8; 32], prev_txid: str, prev_index: u64, amount: u64) -> consolenode.spec.Tx {
+    let to_addr: str = consolenode.spec.address_from_seed(tseed(99u8))
+    let tx = consolenode.spec.Tx {
+        version: 1u64,
+        inputs: [consolenode.spec.TxIn { prev_txid: prev_txid.clone(), prev_index: prev_index, signature: "".clone() }],
+        outputs: [consolenode.spec.TxOut { address: to_addr.clone(), amount: amount - consolenode.spec.MIN_FEE }],
+        locktime: 0u64,
+    }
+    tx.inputs[0].signature = consolenode.spec.sign_hex(seed, consolenode.spec.tx_sighash(tx.clone()))
+    tx
+}
+
+test "genesis block is deterministic" {
+    provide { consolenode.rx.RandomX } {
+        let pow = consolenode.pow.engine_new()
+        defer consolenode.pow.release(mut pow)
+        let gb = match genesis_block(mut pow) {
+            .Ok(v) => v,
+            .Err(_) => { assert false; consolenode.spec.Block {
+                version: 1u64, prev_hash: "".clone(), height: 0u64, timestamp: 0u64,
+                target: 0u64, nonce: 0u64, seed_hash: "".clone(), tx_root: "".clone(),
+                hash: "".clone(), coinbase: consolenode.spec.Coinbase { height: 0u64, address: "".clone(), amount: 0u64, extra: "".clone() },
+                transactions: [],
+            } },
+        }
+        assert gb.hash == "15c3dd7dc4bff8d2902a7e07dbebcea8b9b0a62f4e534dff488bcf0825346e8b"
+        assert consolenode.spec.valid_address(gb.coinbase.address)
+    }
+}
+
+test "validate_tx enforces signature, fee, maturity, duplicates" {
+    let seed: [u8; 32] = tseed(5u8)
+    let addr: str = consolenode.spec.address_from_seed(seed)
+    let u = consolenode.spec.Utxo {
+        txid: consolenode.spec.sha256_hex("prev"),
+        index: 0u64,
+        address: addr.clone(),
+        amount: 100_000u64,
+        height: 1u64,
+        coinbase: true,
+    }
+    let utxos: Vec<consolenode.spec.Utxo> = [u.clone()]
+    let tx = signed_tx(seed, u.txid.clone(), 0u64, 100_000u64)
+    // immature coinbase must fail at height 5
+    assert validate_tx(utxos.clone(), tx.clone(), 5u64).is_err()
+    // mature at height 11 succeeds with exact fee
+    assert (validate_tx(utxos.clone(), tx.clone(), 11u64).ok() ?? 0u64) == consolenode.spec.MIN_FEE
+    // wrong key fails
+    let bad_sig = signed_tx(tseed(6u8), u.txid.clone(), 0u64, 100_000u64)
+    assert validate_tx(utxos.clone(), bad_sig, 11u64).is_err()
+    // duplicate inputs fail
+    let dup = consolenode.spec.Tx {
+        version: 1u64,
+        inputs: [
+            consolenode.spec.TxIn { prev_txid: u.txid.clone(), prev_index: 0u64, signature: "".clone() },
+            consolenode.spec.TxIn { prev_txid: u.txid.clone(), prev_index: 0u64, signature: "".clone() },
+        ],
+        outputs: [consolenode.spec.TxOut { address: addr.clone(), amount: 1000u64 }],
+        locktime: 0u64,
+    }
+    assert validate_tx(utxos.clone(), dup, 11u64).is_err()
+}
+
+test "mempool application updates utxos and balances" {
+    let seed: [u8; 32] = tseed(8u8)
+    let addr: str = consolenode.spec.address_from_seed(seed)
+    let u = consolenode.spec.Utxo {
+        txid: consolenode.spec.sha256_hex("u1"), index: 0u64, address: addr.clone(),
+        amount: 50_000_000u64, height: 1u64, coinbase: false,
+    }
+    let tx = signed_tx(seed, u.txid.clone(), 0u64, 50_000_000u64)
+    let utxos: Vec<consolenode.spec.Utxo> = [u.clone()]
+    let next = apply_tx(utxos, tx, 2u64)
+    assert next.len() == 1u64
+    assert next[0].amount == 50_000_000u64 - consolenode.spec.MIN_FEE
+}

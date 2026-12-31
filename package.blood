@@ -1,0 +1,37 @@
+/// consolenode: CONSOLE RandomX proof-of-work node, Stratum pool and JSON RPC in Blood.
+Package {
+    name: "consolenode"
+    version: "0.1.0"
+    entry: "consolenode.main"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Env, .Stdio, .Tty]
+    test_caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Env, .Stdio, .Tty]
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "crypto", source: .Blood, caps: [] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "randomx_get_flags",
+            "randomx_alloc_cache",
+            "randomx_init_cache",
+            "randomx_release_cache",
+            "randomx_alloc_dataset",
+            "randomx_dataset_item_count",
+            "randomx_init_dataset",
+            "randomx_release_dataset",
+            "randomx_create_vm",
+            "randomx_destroy_vm",
+            "randomx_calculate_hash",
+        ]
+        common: Link {
+            libs: ["randomx", "stdc++", "pthread"]
+            lib_dirs: ["vendor/lib"]
+            include_dirs: ["vendor/include"]
+        }
+    }
+}

@@ -1,0 +1,305 @@
+/// Built-in XMRig-compatible Stratum TCP pool server for CONSOLE.
+namespace consolenode.stratum
+
+const NONCE_OFFSET: u64 = 39u64
+
+pub struct ConnState {
+    pub addr: str,
+    pub logged_in: bool,
+    pub last_job: str,
+    pub accepted: u64,
+    pub rejected: u64,
+}
+
+fn json_escape(s: str) -> str {
+    let out: str = std.text.with_capacity(s.len() + 8u64)
+    for i in 0..s.len() {
+        let c: u8 = s.byte(i)
+        if c == 34u8 { out.push("\\\"") }
+        else if c == 92u8 { out.push("\\\\") }
+        else if c == 10u8 { out.push("\\n") }
+        else if c == 13u8 { out.push("\\r") }
+        else if c == 9u8 { out.push("\\t") }
+        else if c < 32u8 { out.push(" ") }
+        else if c < 128u8 { out.push_byte(c) }
+        else { out.push("?") }
+    }
+    out
+}
+
+fn cursor_str(c: std.json.Cursor, key: str) -> Option<str> {
+    let fc: Option<std.json.Cursor> = c.get_field(key) ?? .None
+    let cur: std.json.Cursor = match fc {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let s: Option<str> = try cur.as_str()
+    match s {
+        .Some(v) => .Some(v.clone()),
+        .None => .None,
+    }
+}
+
+fn cursor_u64(c: std.json.Cursor, key: str) -> Option<u64> {
+    let fc: Option<std.json.Cursor> = c.get_field(key) ?? .None
+    let cur: std.json.Cursor = match fc {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let n: Option<u64> = try cur.as_u64()
+    n
+}
+
+fn job_json(job: consolenode.node.StratumJob) -> str {
+    let blob: str = consolenode.node.job_blob_hex(job.clone())
+    let s: str = std.text.with_capacity(1024u64)
+    s.push("{\"blob\":\"")
+    s.push(blob)
+    s.push("\",\"job_id\":\"")
+    s.push(json_escape(job.id.clone()))
+    s.push("\",\"target\":\"")
+    s.push(consolenode.node.u64_le_hex(job.target))
+    s.push("\",\"seed_hash\":\"")
+    s.push(job.seed_hash.clone())
+    s.push("\",\"height\":${job.height},\"algo\":\"rx/0\"}")
+    s
+}
+
+fn login_ok(rpc_id: str, job: consolenode.node.StratumJob) -> str {
+    let s: str = std.text.with_capacity(2048u64)
+    s.push("{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{\"id\":\"")
+    s.push(json_escape(rpc_id))
+    s.push("\",\"status\":\"OK\",\"job\":")
+    s.push(job_json(job))
+    s.push("},\"error\":null}")
+    s
+}
+
+fn login_err(message: str) -> str {
+    let s: str = std.text.with_capacity(256u64 + message.len())
+    s.push("{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":null,\"error\":{\"code\":-1,\"message\":\"")
+    s.push(json_escape(message))
+    s.push("\"}}")
+    s
+}
+
+fn submit_ok(seq: u64) -> str {
+    "{\"id\":${seq},\"jsonrpc\":\"2.0\",\"result\":{\"status\":\"OK\"},\"error\":null}"
+}
+
+fn submit_err(seq: u64, message: str) -> str {
+    let s: str = std.text.with_capacity(256u64 + message.len())
+    s.push("{\"id\":${seq},\"jsonrpc\":\"2.0\",\"result\":null,\"error\":{\"code\":-1,\"message\":\"")
+    s.push(json_escape(message))
+    s.push("\"}}")
+    s
+}
+
+fn job_push(job: consolenode.node.StratumJob) -> str {
+    let s: str = std.text.with_capacity(2048u64)
+    s.push("{\"jsonrpc\":\"2.0\",\"method\":\"job\",\"params\":")
+    s.push(job_json(job))
+    s.push("}")
+    s
+}
+
+fn extract_line(buf: str) -> Option<(str, str)> {
+    let nl: Option<u64> = try buf.find("\n")
+    let at: u64 = match nl {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let line: str = buf[0..at].trim().clone()
+    let rest: str = buf[at + 1u64..buf.len()].clone()
+    .Some((line, rest))
+}
+
+fn send_all(fd: std.os.Fd, text: str) -> Result<(), str> needs { std.sys.Net, std.sys.Clock } {
+    let payload: str = text.clone()
+    let tx: std.bytes.Bytes = std.bytes.Bytes.with_capacity(payload.len() + 1u64)
+    tx.push_str(payload)
+    tx.push_str("\n")
+    let off: u64 = 0u64
+    let spins: u64 = 0u64
+    while off < tx.len() {
+        let r: Result<u64, std.sys.IoError> = try std.sys.Net.send_from(fd, tx, off)
+        match r {
+            .Ok(n) => {
+                if n == 0u64 { return .Err("socket closed") }
+                off = off + n
+            },
+            .Err(e) => {
+                if e.kind is .WouldBlock {
+                    spins = spins + 1u64
+                    if spins > 5000u64 { return .Err("send timeout") }
+                    std.time.sleep(std.time.millis(2i64))
+                } else { return .Err("send failed") }
+            },
+        }
+    }
+    .Ok(())
+}
+
+fn handle_line(mut shared: std.sync.Shared<std.sync.Mutex<consolenode.node.NodeState>>,
+               mut cs: ConnState, line: str) -> Result<(Option<str>, Option<consolenode.node.StratumJob>), str> needs { std.sys.Fs, std.sys.Clock, consolenode.rx.RandomX } {
+    let data: Vec<u8> = std.bytes.of_str(line.clone())
+    let root: std.json.Cursor = std.json.Cursor.new(data.view_of())
+    let method: str = cursor_str(root, "method") ?? ""
+    let old_id: u64 = cursor_u64(root, "id") ?? 0u64
+    if method == "login" {
+        let params_opt: Option<std.json.Cursor> = root.get_field("params") ?? .None
+        let params: std.json.Cursor = match params_opt {
+            .Some(v) => v,
+            .None => return .Ok((.Some(login_err("missing login params")), .None)),
+        }
+        let login: str = cursor_str(params, "login") ?? ""
+        if !consolenode.spec.valid_address(login) {
+            return .Ok((.Some(login_err("login must be a valid CONSOLE wallet address (console1...)")), .None))
+        }
+        let rigid: str = cursor_str(params, "rigid") ?? ""
+        let job: consolenode.node.StratumJob = std.sync.Shared.with_mutex(shared, |mut ns: consolenode.node.NodeState| -> consolenode.node.StratumJob {
+            consolenode.node.current_job(mut ns, login.clone())
+        })
+        cs.addr = login.clone()
+        cs.logged_in = true
+        cs.last_job = job.id.clone()
+        let rid: str = if rigid.len() > 0u64 { "rig-${rigid}" } else { "console-miner" }
+        .Ok((.Some(login_ok(rid, job)), .None))
+    } else if method == "submit" {
+        if !cs.logged_in { return .Ok((.Some(submit_err(old_id, "not logged in")), .None)) }
+        let params_opt: Option<std.json.Cursor> = root.get_field("params") ?? .None
+        let params: std.json.Cursor = match params_opt {
+            .Some(v) => v,
+            .None => return .Ok((.Some(submit_err(old_id, "missing submit params")), .None)),
+        }
+        let job_id: str = cursor_str(params, "job_id") ?? ""
+        let nonce_hex: str = cursor_str(params, "nonce") ?? ""
+        let result_hex: str = cursor_str(params, "result") ?? ""
+        if nonce_hex.len() != 8u64 || !consolenode.spec.all_hex(nonce_hex) || result_hex.len() != 64u64 || !consolenode.spec.all_hex(result_hex) {
+            cs.rejected = cs.rejected + 1u64
+            return .Ok((.Some(submit_err(old_id, "malformed share fields")), .None))
+        }
+        let nb: Result<Vec<u8>, std.Malformed> = try std.enc.hex_decode_vec(nonce_hex)
+        let raw_nonce: Vec<u8> = match nb {
+            .Ok(v) => v,
+            .Err(_) => return .Ok((.Some(submit_err(old_id, "bad nonce")), .None)),
+        }
+        if raw_nonce.len() != 4u64 { return .Ok((.Some(submit_err(old_id, "bad nonce")), .None)) }
+        let nonce: u64 = std.bytes.load_u32_le(raw_nonce.view_of(), 0u64).to_u64()
+        let res: Result<consolenode.spec.Block, str> = std.sync.Shared.with_mutex(shared, |mut ns: consolenode.node.NodeState| -> Result<consolenode.spec.Block, str> {
+            let r: Result<consolenode.spec.Block, str> = consolenode.node.submit_share(mut ns, job_id.clone(), nonce, result_hex.clone())
+            r
+        })
+        match res {
+            .Ok(blk) => {
+                cs.accepted = cs.accepted + 1u64
+                // return accepted response and a fresh job for the next height
+                let new_job: consolenode.node.StratumJob = std.sync.Shared.with_mutex(shared, |mut ns: consolenode.node.NodeState| -> consolenode.node.StratumJob {
+                    consolenode.node.current_job(mut ns, cs.addr.clone())
+                })
+                cs.last_job = new_job.id.clone()
+                .Ok((.Some(submit_ok(old_id)), .Some(new_job)))
+            },
+            .Err(err) => {
+                cs.rejected = cs.rejected + 1u64
+                .Ok((.Some(submit_err(old_id, err)), .None))
+            },
+        }
+    } else if method == "keepalived" || method == "keepalive" {
+        .Ok((.Some("{\"id\":${old_id},\"jsonrpc\":\"2.0\",\"result\":{\"status\":\"KEEPALIVED\"},\"error\":null}".clone()), .None))
+    } else {
+        .Ok((.None, .None))
+    }
+}
+
+fn handle_conn(move fd: std.os.Fd, mut shared: std.sync.Shared<std.sync.Mutex<consolenode.node.NodeState>>) needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Fs, consolenode.rx.RandomX } {
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true) ?? ()
+    let rx: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16384u64)
+    let buf: str = ""
+    let cs = ConnState { addr: "", logged_in: false, last_job: "", accepted: 0u64, rejected: 0u64 }
+    loop {
+        rx.clear()
+        let r: Result<u64, std.sys.IoError> = try std.sys.Net.recv_upto(fd, mut rx, 8192u64)
+        match r {
+            .Ok(n) => {
+                if n == 0u64 { break }
+                let text_res: Result<str, std.Malformed> = try std.text.from_utf8(rx.view_of().to_vec())
+                match text_res {
+                    .Ok(chunk) => {
+                        buf.push(chunk)
+                        loop {
+                            let got: Option<(str, str)> = extract_line(buf)
+                            match got {
+                                .Some(pair) => {
+                                    buf = pair.1
+                                    if pair.0.len() > 0u64 {
+                                        let out_res: Result<(Option<str>, Option<consolenode.node.StratumJob>), str> = consolenode.stratum.handle_line(mut shared, mut cs, pair.0)
+                                        match out_res {
+                                            .Ok(out) => {
+                                                match out.0 {
+                                                    .Some(line) => { let _ = send_all(fd, line) },
+                                                    .None => (),
+                                                }
+                                                match out.1 {
+                                                    .Some(job) => { let _ = send_all(fd, job_push(job)) },
+                                                    .None => (),
+                                                }
+                                            },
+                                            .Err(_) => (),
+                                        }
+                                    }
+                                },
+                                .None => break,
+                            }
+                        }
+                    },
+                    .Err(_) => (),
+                }
+            },
+            .Err(e) => {
+                if e.kind is .WouldBlock {
+                    // fall through to sleep
+                } else { break }
+            },
+        }
+        // push a new job if the tip changed (so miners never stay on stale work)
+        if cs.logged_in {
+            let cur_opt: Option<consolenode.node.StratumJob> = std.sync.Shared.with_mutex(shared, |mut ns: consolenode.node.NodeState| -> Option<consolenode.node.StratumJob> {
+                if ns.chain.height + 1u64 != 0u64 {
+                    .Some(consolenode.node.current_job(mut ns, cs.addr.clone()))
+                } else { .None }
+            })
+            match cur_opt {
+                .Some(job) => {
+                    if job.id != cs.last_job {
+                        let _ = send_all(fd, job_push(job.clone()))
+                        cs.last_job = job.id.clone()
+                    }
+                },
+                .None => (),
+            }
+        }
+        std.time.sleep(std.time.millis(50i64))
+    }
+}
+
+pub fn serve(mut shared: std.sync.Shared<std.sync.Mutex<consolenode.node.NodeState>>, port: u16, bind_any: bool) -> Result<(), str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, consolenode.rx.RandomX, std.tasks.Tasks } {
+    let addr: std.sys.SocketAddr = if bind_any { std.sys.SocketAddr.unspecified(port) } else { std.sys.SocketAddr.localhost(port) }
+    let l_res: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.listen(addr, std.sys.ListenOptions { backlog: 64i32 })
+    let listener: std.os.Fd = match l_res {
+        .Ok(v) => v,
+        .Err(_) => return .Err("cannot bind stratum port ${port}"),
+    }
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Stdio.write_out("stratum: listening on ${if bind_any { "0.0.0.0" } else { "127.0.0.1" }}:${port}\n") ?? ()
+    loop {
+        let a_res: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.accept(listener)
+        match a_res {
+            .Ok(fd) => { handle_conn(move fd, mut shared) },
+            .Err(_) => { std.time.sleep(std.time.millis(50i64)) },
+        }
+        if false { break }
+    }
+    .Ok(())
+}

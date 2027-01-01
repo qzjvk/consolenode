@@ -126,8 +126,15 @@ blood pkg lock
 blood test
 blood build --release main.blood -o bin/consoleminer
 
-# remote mining through Cloudflare Tunnel (TLS + WebSocket)
-./bin/consoleminer -o wss://console.qzjvk.link -u console1&lt;YOUR_ADDRESS&gt; -t 4 --light
+# pool mining through Cloudflare tunnel (WSS) with failover and live hashrate status
+./bin/consoleminer -o wss://console.qzjvk.link/stratum -o 127.0.0.1:3333 \
+  -u console1&lt;YOUR_ADDRESS&gt; -t 10 --fast --status-file /tmp/consoleminer-status.json
+
+# measure this machine's hashrate
+./bin/consoleminer --hashrate 10 --fast -t 10
+
+# read live machine hashrate from the running miner
+cat /tmp/consoleminer-status.json
 
 # local node mining over plain TCP
 ./bin/consoleminer -o 127.0.0.1:3333 -u console1&lt;YOUR_ADDRESS&gt; -t 8 --light --fast</code></pre>

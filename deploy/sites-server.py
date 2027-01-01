@@ -30,9 +30,16 @@ HASH_ROOT = os.environ.get("HASH_ROOT", "/home/ff/consolenode/hash-site")
 NODE_RPC_URL = os.environ.get("NODE_RPC_URL", "http://127.0.0.1:18081").rstrip("/")
 BRIDGE_URL = os.environ.get("BRIDGE_URL", "http://127.0.0.1:3334").rstrip("/")
 HASH_CACHE_TTL = float(os.environ.get("HASH_CACHE_TTL", "4"))
+# Recency half-life for the page-only hashrate estimate; the /api/network
+# endpoint keeps its existing fixed-window payload untouched.
+HASH_RECENT_HALF_LIFE = float(os.environ.get("HASH_RECENT_HALF_LIFE", "300"))
+BLOCK_TARGET_TIME = 120
+RETARGET_INTERVAL = 60
 
 _hash_cache_lock = threading.Lock()
 _hash_cache = {"ts": 0.0, "data": None}
+_page_cache_lock = threading.Lock()
+_page_cache = {"ts": 0.0, "data": None}
 
 MIME_EXTRA = {
     ".html": "text/html; charset=utf-8",
@@ -131,6 +138,107 @@ def network_hashrate_stats(window_sizes=(10, 20, 30, 60)) -> dict:
     return data
 
 
+def network_hashrate_page_stats() -> dict:
+    """Page-only stats with extra short windows + recency weighting.
+
+    The public /api/network payload is intentionally unchanged; this data is
+    computed separately for hash.qzjvk.link so the page can track hashrate
+    changes faster without touching API consumers.
+    """
+    now = time.time()
+    with _page_cache_lock:
+        cached = _page_cache["data"]
+        if cached is not None and now - float(_page_cache["ts"]) < HASH_CACHE_TTL:
+            return cached
+    status = _node_get("/v1/status")
+    height = int(status.get("height", 0))
+    max_blocks = 60
+    start = max(1, height - max_blocks)
+    blocks = []
+    for h in range(start, height + 1):
+        try:
+            b = _node_get(f"/v1/block/{h}")
+        except Exception:
+            continue
+        blocks.append({
+            "height": int(b.get("height", h)),
+            "timestamp": int(b.get("timestamp", 0)),
+            "target": int(b.get("target", 1)),
+        })
+    blocks.sort(key=lambda x: x["height"])
+    windows = {}
+    for n in (5, 10, 20, 30, 60):
+        if len(blocks) < n + 1:
+            continue
+        seg = blocks[-(n + 1):]
+        elapsed = seg[-1]["timestamp"] - seg[0]["timestamp"]
+        if elapsed <= 0:
+            continue
+        work = sum((2.0 ** 64) / float(max(1, b["target"])) for b in seg[1:])
+        windows[str(n)] = {
+            "blocks": n,
+            "seconds": elapsed,
+            "avg_block_time": elapsed / n,
+            "hashrate": work / elapsed,
+        }
+    # Exponentially decay past block intervals so a miner joining/leaving
+    # changes the displayed estimate within minutes instead of hours.
+    weighted_num = 0.0
+    weighted_den = 0.0
+    effective_blocks = 0.0
+    for i in range(1, len(blocks)):
+        cur = blocks[i]
+        prev = blocks[i - 1]
+        dt = cur["timestamp"] - prev["timestamp"]
+        if dt <= 0:
+            continue
+        age = max(0.0, now - cur["timestamp"])
+        weight = 0.5 ** (age / max(1.0, HASH_RECENT_HALF_LIFE))
+        weighted_num += ((2.0 ** 64) / float(max(1, cur["target"]))) * weight
+        weighted_den += dt * weight
+        effective_blocks += weight
+    weighted_rate = (weighted_num / weighted_den) if weighted_den > 0 else None
+    head = windows.get("10") or windows.get("5") or windows.get("20") or windows.get("30") or windows.get("60")
+    clients = None
+    try:
+        with urllib.request.urlopen(BRIDGE_URL + "/", timeout=2) as resp:
+            clients = int(json.loads(resp.read().decode("utf-8")).get("clients", 0))
+    except Exception:
+        pass
+    last_target = int(blocks[-1]["target"]) if blocks else int(status.get("target", 1))
+    next_retarget = ((height // RETARGET_INTERVAL) + 1) * RETARGET_INTERVAL if height >= 0 else None
+    data = {
+        "ok": True,
+        "service": "hash.qzjvk.link",
+        "updated_at": now,
+        "height": height,
+        "tip_hash": status.get("tip_hash"),
+        "target": last_target,
+        "difficulty": (2.0 ** 64) / float(max(1, last_target)),
+        "total_supply_atomic": int(status.get("total_supply", 0)),
+        "mempool": int(status.get("mempool", 0)),
+        "peers": int(status.get("peers", 0)),
+        "stratum_clients": clients,
+        "hashrate": weighted_rate if weighted_rate is not None else (head["hashrate"] if head else None),
+        "weighted": {
+            "hashrate": weighted_rate,
+            "half_life": HASH_RECENT_HALF_LIFE,
+            "blocks": len(blocks),
+            "effective_blocks": effective_blocks,
+        },
+        "window": head,
+        "windows": windows,
+        "last_block_time": blocks[-1]["timestamp"] if blocks else None,
+        "last_block_age": (int(time.time()) - blocks[-1]["timestamp"]) if blocks else None,
+        "target_block_time": BLOCK_TARGET_TIME,
+        "next_retarget": next_retarget,
+    }
+    with _page_cache_lock:
+        _page_cache["ts"] = now
+        _page_cache["data"] = data
+    return data
+
+
 def _fmt_rate(value) -> str:
     if value is None:
         return "—"
@@ -168,7 +276,7 @@ def render_hash_html(d: dict) -> str:
     e = html.escape
     window = d.get("window") or {}
     rows = []
-    for key in ("10", "20", "30", "60"):
+    for key in ("5", "10", "20", "30", "60"):
         w = (d.get("windows") or {}).get(key)
         if not w:
             continue
@@ -188,11 +296,19 @@ def render_hash_html(d: dict) -> str:
         + "</tbody></table>"
         if rows else "<p>Waiting for more blocks.</p>"
     )
-    note = (
-        f"Last {window.get('blocks')}-block window · {_fmt_dur(window.get('seconds'))} elapsed · "
-        f"avg {_fmt_dur(window.get('avg_block_time'))}/block"
-        if window else "Not enough blocks yet"
-    )
+    weighted = d.get("weighted") or {}
+    if weighted.get("hashrate") is not None:
+        note = (
+            f"Recency-weighted estimate · {_fmt_dur(weighted.get('half_life'))} half-life · "
+            f"{weighted.get('blocks', 0)} recent blocks sampled"
+        )
+    elif window:
+        note = (
+            f"Last {window.get('blocks')}-block window · {_fmt_dur(window.get('seconds'))} elapsed · "
+            f"avg {_fmt_dur(window.get('avg_block_time'))}/block"
+        )
+    else:
+        note = "Not enough blocks yet"
     last_age = d.get("last_block_age")
     last_age_text = _fmt_dur(last_age) if last_age is not None else "—"
     clients = d.get("stratum_clients")
@@ -229,8 +345,10 @@ def render_hash_html(d: dict) -> str:
 <tr><th>Chain height</th><td>{e(str(d.get('height', '—')))}</td></tr>
 <tr><th>Target</th><td><code>{e(str(d.get('target', '—')))}</code></td></tr>
 <tr><th>Difficulty (hashes per block)</th><td>{e(f"{float(d.get('difficulty', 0)):.2f}")}</td></tr>
-<tr><th>Average block time</th><td>{e(_fmt_dur(window.get('avg_block_time')))}</td></tr>
-<tr><th>Stratum miners connected</th><td>{e(clients_text)}</td></tr>
+<tr><th>Observed avg block time (10 blocks)</th><td>{e(_fmt_dur(window.get('avg_block_time')) if window else '—')}</td></tr>
+<tr><th>Target block time</th><td>{e(_fmt_dur(d.get('target_block_time')))}</td></tr>
+<tr><th>Next difficulty retarget</th><td>{e(str(d.get('next_retarget', '—')))}</td></tr>
+<tr><th>Stratum WS connections</th><td>{e(clients_text)}</td></tr>
 <tr><th>Total supply</th><td>{e(_fmt_amount(d.get('total_supply_atomic')))}</td></tr>
 <tr><th>Peers</th><td>{e(str(d.get('peers', '—')))}</td></tr>
 <tr><th>Mempool</th><td>{e(str(d.get('mempool', '—')))}</td></tr>
@@ -247,7 +365,7 @@ def render_hash_html(d: dict) -> str:
 
 <section>
 <h2>About</h2>
-<p>Hashrate = sum of (2^64 / target) divided by elapsed time over the window. Values fluctuate with block-time variance and difficulty retargeting every 60 blocks. Machine-readable JSON: <a href="/api/network"><code>/api/network</code></a>.</p>
+<p>The headline estimate uses exponentially weighted recent block work: hashrate = weighted sum of (2^64 / target) divided by weighted elapsed time, with a 5-minute half-life. Fixed-block windows are shown below for comparison; block arrival variance is high with solo mining, and difficulty retargets every 60 blocks. Machine-readable fixed-window JSON: <a href="/api/network"><code>/api/network</code></a>.</p>
 </section>
 </main>
 <footer>
@@ -310,7 +428,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if kind == "hash" and raw_path in ("/", "/index.html"):
             try:
-                page = render_hash_html(network_hashrate_stats()).encode("utf-8")
+                page = render_hash_html(network_hashrate_page_stats()).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(page)))

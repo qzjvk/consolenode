@@ -127,6 +127,37 @@ pub fn sync_peer(mut state: std.sync.Shared<std.sync.Mutex<consolenode.node.Node
     .Ok(applied)
 }
 
+fn sync_mempool(mut state: std.sync.Shared<std.sync.Mutex<consolenode.node.NodeState>>, peer: str) -> Result<u64, str>
+    needs { http.Client, std.sys.Fs } {
+    let mp: consolenode.rpc.MempoolBody = match get_json<consolenode.rpc.MempoolBody>(
+        join_url(peer.clone(), "/v1/mempool")
+    ) {
+        .Ok(v) => v,
+        .Err(err) => return .Err(err),
+    }
+    let added: u64 = 0u64
+    for i in 0..mp.transactions.len() {
+        let tx: consolenode.spec.Tx = mp.transactions[i].clone()
+        let id: str = consolenode.spec.txid(tx.clone())
+        let already: bool = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> bool {
+            let found: bool = false
+            for j in 0..ns.chain.mempool.len() {
+                if consolenode.spec.txid(ns.chain.mempool[j].clone()) == id.clone() { found = true }
+            }
+            found
+        })
+        if already { continue }
+        let res: Result<str, str> = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> Result<str, str> {
+            consolenode.node.submit_tx(mut ns, tx.clone())
+        })
+        match res {
+            .Ok(_) => { added = added + 1u64 },
+            .Err(_) => (),
+        }
+    }
+    .Ok(added)
+}
+
 pub fn sync_once(mut state: std.sync.Shared<std.sync.Mutex<consolenode.node.NodeState>>, now: u64) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio, consolenode.rx.RandomX } {
     let peers: Vec<str> = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> Vec<str> {
         ns.peers.clone()
@@ -143,6 +174,15 @@ pub fn sync_once(mut state: std.sync.Shared<std.sync.Mutex<consolenode.node.Node
             .Err(err) => {
                 std.sys.Stdio.write_out("p2p: ${peer}: ${err}\n") ?? ()
             },
+        }
+        let mres: Result<u64, str> = sync_mempool(mut state, peer.clone())
+        match mres {
+            .Ok(m) => {
+                if m > 0u64 {
+                    std.sys.Stdio.write_out("p2p: relayed ${m} mempool tx(s) from ${peer}\n") ?? ()
+                }
+            },
+            .Err(_) => (),
         }
     }
 }

@@ -29,6 +29,14 @@ DOCS_ROOT = os.environ.get("DOCS_ROOT", "/home/ff/consolenode/docs-site")
 HASH_ROOT = os.environ.get("HASH_ROOT", "/home/ff/consolenode/hash-site")
 NODE_RPC_URL = os.environ.get("NODE_RPC_URL", "http://127.0.0.1:18081").rstrip("/")
 BRIDGE_URL = os.environ.get("BRIDGE_URL", "http://127.0.0.1:3334").rstrip("/")
+# Count Stratum clients across both primary and secondary node bridges.
+BRIDGE_URLS = [
+    u.strip().rstrip("/")
+    for u in os.environ.get(
+        "BRIDGE_URLS", f"{BRIDGE_URL},http://127.0.0.1:3336"
+    ).split(",")
+    if u.strip()
+]
 HASH_CACHE_TTL = float(os.environ.get("HASH_CACHE_TTL", "4"))
 # Recency half-life for the page-only hashrate estimate; the /api/network
 # endpoint keeps its existing fixed-window payload untouched.
@@ -65,6 +73,20 @@ def _node_get(path: str) -> dict:
     req = urllib.request.Request(NODE_RPC_URL + path, headers={"Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=4) as resp:
         return json.loads(resp.read().decode("utf-8"))
+
+
+def _stratum_client_count():
+    """Sum connected WebSocket Stratum clients across all configured node bridges."""
+    total = 0
+    any_ok = False
+    for url in BRIDGE_URLS:
+        try:
+            with urllib.request.urlopen(url + "/", timeout=2) as resp:
+                total += int(json.loads(resp.read().decode("utf-8")).get("clients", 0))
+                any_ok = True
+        except Exception:
+            pass
+    return total if any_ok else None
 
 
 def network_hashrate_stats(window_sizes=(10, 20, 30, 60)) -> dict:
@@ -109,12 +131,7 @@ def network_hashrate_stats(window_sizes=(10, 20, 30, 60)) -> dict:
             "hashrate": work / elapsed,
         }
     head = windows.get("30") or windows.get("20") or windows.get("10") or windows.get("60")
-    clients = None
-    try:
-        with urllib.request.urlopen(BRIDGE_URL + "/", timeout=2) as resp:
-            clients = int(json.loads(resp.read().decode("utf-8")).get("clients", 0))
-    except Exception:
-        pass
+    clients = _stratum_client_count()
     last_target = int(blocks[-1]["target"]) if blocks else int(status.get("target", 1))
     data = {
         "ok": True,
@@ -236,12 +253,7 @@ def network_hashrate_page_stats() -> dict:
     # current solo-mining block rates; shorter windows are noisy, longer ones
     # lag hashrate changes.
     head = windows.get("5") or windows.get("10") or windows.get("20") or windows.get("30") or windows.get("60")
-    clients = None
-    try:
-        with urllib.request.urlopen(BRIDGE_URL + "/", timeout=2) as resp:
-            clients = int(json.loads(resp.read().decode("utf-8")).get("clients", 0))
-    except Exception:
-        pass
+    clients = _stratum_client_count()
     last_target = int(blocks[-1]["target"]) if blocks else int(status.get("target", 1))
     next_retarget = ((height // RETARGET_INTERVAL) + 1) * RETARGET_INTERVAL if height >= 0 else None
     last_age = None

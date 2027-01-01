@@ -10,6 +10,7 @@ behind Cloudflare Tunnel:
 from __future__ import annotations
 
 import email.utils
+import html
 import json
 import mimetypes
 import os
@@ -128,6 +129,134 @@ def network_hashrate_stats(window_sizes=(10, 20, 30, 60)) -> dict:
     return data
 
 
+def _fmt_rate(value) -> str:
+    if value is None:
+        return "—"
+    v = float(value)
+    if v >= 1e9:
+        return f"{v / 1e9:.2f} GH/s"
+    if v >= 1e6:
+        return f"{v / 1e6:.2f} MH/s"
+    if v >= 1e3:
+        return f"{v / 1e3:.2f} kH/s"
+    return f"{v:.1f} H/s"
+
+
+def _fmt_dur(seconds) -> str:
+    if seconds is None:
+        return "—"
+    s = int(round(float(seconds)))
+    if s < 60:
+        return f"{s}s"
+    m, r = divmod(s, 60)
+    if m < 60:
+        return f"{m}m {r}s" if r else f"{m}m"
+    h, m = divmod(m, 60)
+    return f"{h}h {m}m" if m else f"{h}h"
+
+
+def _fmt_amount(atomic) -> str:
+    if atomic is None:
+        return "—"
+    return f"{int(atomic) / 1e8:,.4f}".rstrip("0").rstrip(".") + " CONSOLE"
+
+
+def render_hash_html(d: dict) -> str:
+    """Render a plain HTML network hashrate page (no CSS, no JavaScript)."""
+    e = html.escape
+    window = d.get("window") or {}
+    rows = []
+    for key in ("10", "20", "30", "60"):
+        w = (d.get("windows") or {}).get(key)
+        if not w:
+            continue
+        rows.append(
+            "<tr>"
+            f"<td>{e(str(key))} blocks</td>"
+            f"<td>{e(str(w['blocks']))}</td>"
+            f"<td>{e(_fmt_dur(w['seconds']))}</td>"
+            f"<td>{e(_fmt_dur(w['avg_block_time']))}</td>"
+            f"<td>{e(_fmt_rate(w['hashrate']))}</td>"
+            "</tr>"
+        )
+    windows_html = (
+        "<table><thead><tr><th>Window</th><th>Blocks</th><th>Elapsed</th>"
+        "<th>Avg block time</th><th>Estimated hashrate</th></tr></thead><tbody>"
+        + "".join(rows)
+        + "</tbody></table>"
+        if rows else "<p>Waiting for more blocks.</p>"
+    )
+    note = (
+        f"Last {window.get('blocks')}-block window · {_fmt_dur(window.get('seconds'))} elapsed · "
+        f"avg {_fmt_dur(window.get('avg_block_time'))}/block"
+        if window else "Not enough blocks yet"
+    )
+    last_age = d.get("last_block_age")
+    last_age_text = _fmt_dur(last_age) if last_age is not None else "—"
+    clients = d.get("stratum_clients")
+    clients_text = "—" if clients is None else str(clients)
+    updated = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(float(d.get("updated_at", time.time()))))
+    hashrate_text = _fmt_rate(d.get("hashrate"))
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="5">
+<title>CONSOLE Network Hashrate</title>
+</head>
+<body>
+<header>
+<h1>CONSOLE Network Hashrate</h1>
+<p>Live estimate from recent CONSOLE blocks. This page refreshes every 5 seconds. Plain HTML, no CSS, no JavaScript.</p>
+<nav>
+<p><a href="https://miner.qzjvk.link">Mine in browser</a> · <a href="https://docs.qzjvk.link">Docs</a> · <a href="https://console.qzjvk.link">Node RPC</a> · <a href="https://github.com/qzjvk/consolenode">consolenode</a> · <a href="https://github.com/qzjvk/consoleminer">consoleminer</a></p>
+</nav>
+</header>
+<main>
+<section>
+<h2>Estimated network hashrate</h2>
+<p><strong>{e(hashrate_text)}</strong></p>
+<p>{e(note)}</p>
+</section>
+
+<section>
+<h2>Network status</h2>
+<table>
+<tbody>
+<tr><th>Chain height</th><td>{e(str(d.get('height', '—')))}</td></tr>
+<tr><th>Target</th><td><code>{e(str(d.get('target', '—')))}</code></td></tr>
+<tr><th>Difficulty (hashes per block)</th><td>{e(f"{float(d.get('difficulty', 0)):.2f}")}</td></tr>
+<tr><th>Average block time</th><td>{e(_fmt_dur(window.get('avg_block_time')))}</td></tr>
+<tr><th>Stratum miners connected</th><td>{e(clients_text)}</td></tr>
+<tr><th>Total supply</th><td>{e(_fmt_amount(d.get('total_supply_atomic')))}</td></tr>
+<tr><th>Peers</th><td>{e(str(d.get('peers', '—')))}</td></tr>
+<tr><th>Mempool</th><td>{e(str(d.get('mempool', '—')))}</td></tr>
+<tr><th>Last block age</th><td>{e(last_age_text)}</td></tr>
+<tr><th>Updated</th><td>{e(updated)}</td></tr>
+</tbody>
+</table>
+</section>
+
+<section>
+<h2>Hashrate windows</h2>
+{windows_html}
+</section>
+
+<section>
+<h2>About</h2>
+<p>Hashrate = sum of (2^64 / target) divided by elapsed time over the window. Values fluctuate with block-time variance and difficulty retargeting every 60 blocks. Machine-readable JSON: <a href="/api/network"><code>/api/network</code></a>.</p>
+</section>
+</main>
+<footer>
+<hr>
+<p>CONSOLE documentation: <a href="https://docs.qzjvk.link">docs.qzjvk.link</a> · Browser miner: <a href="https://miner.qzjvk.link">miner.qzjvk.link</a> · Node: <a href="https://console.qzjvk.link">console.qzjvk.link</a></p>
+</footer>
+</body>
+</html>
+"""
+
+
 def log(msg: str) -> None:
     ts = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
     print(f"[{ts}] {msg}", file=sys.stderr, flush=True)
@@ -174,6 +303,20 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 if self.command != "HEAD":
                     self.wfile.write(data)
+            except Exception as exc:  # noqa: BLE001
+                self._plain(502, f"hashrate unavailable: {exc}\n")
+            return
+        if kind == "hash" and raw_path in ("/", "/index.html"):
+            try:
+                page = render_hash_html(network_hashrate_stats()).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(page)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(page)
             except Exception as exc:  # noqa: BLE001
                 self._plain(502, f"hashrate unavailable: {exc}\n")
             return

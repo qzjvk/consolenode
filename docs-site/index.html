@@ -151,11 +151,11 @@ cargo test
 cargo build --release
 ./target/release/consolewallet</code></pre>
 <ul>
-<li>Seed: 64 hex characters (32-byte Ed25519 seed), stored at <code>~/.config/consolewallet/seed</code> with mode 0600. Override with <code>CONSOLE_WALLET_FILE</code>.</li>
+<li>Private key / seed: 64 hex characters (32-byte Ed25519 seed), stored at <code>~/.config/consolewallet/seed</code> with mode 0600. Override with <code>CONSOLE_WALLET_FILE</code>. Use the <strong>Show key</strong> / <strong>Hide key</strong> button in the Private key row to reveal or hide it, and the copy button to copy it.</li>
 <li>Address: derived from the Ed25519 public key with the <code>console1</code> format above.</li>
 <li>Transactions: built, signed and checked locally; only signed transactions go to the node.</li>
 <li>Fees: flat 0.001 CONSOLE per transaction (minimum relay fee 0.0001).</li>
-<li>HTTPS and HTTP RPC are supported. The window has no sidebar and uses a clean single-column layout.</li>
+<li>HTTPS and HTTP RPC are supported. The window has no sidebar or title bar, uses a clean single-column layout, and has a round X close button in the top-right corner.</li>
 </ul>
 <p>To link a wallet to your Discord name on the leaderboard, copy your <code>console1...</code> address and run <code>.link &lt;address&gt;</code> in Discord on the server with the bot. The link shows your wallet balance under <code>.lb</code>. Use <code>.unlink</code> to remove it.</p>
 </section>

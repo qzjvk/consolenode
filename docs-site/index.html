@@ -22,6 +22,7 @@
 <li><a href="#node">Node and RPC</a></li>
 <li><a href="#mining">Mining CONSOLE</a></li>
 <li><a href="#browser">Browser mining</a></li>
+<li><a href="#swaps">Swap outputs</a></li>
 <li><a href="#wallet">Wallet</a></li>
 <li><a href="#discord">Discord integration</a></li>
 <li><a href="#api">Public API</a></li>
@@ -160,6 +161,17 @@ cat /tmp/consoleminer-status.json
 <li>Links to the node, miner and wallet repositories and to <a href="https://console.qzjvk.link">console.qzjvk.link</a> and <a href="https://docs.qzjvk.link">docs.qzjvk.link</a>.</li>
 </ul>
 <p>The worker is in <code>consoleminer/web/miner-worker.js</code>, the page controller in <code>consoleminer/web/miner.js</code>, and the vendored RandomX bundle in <code>consoleminer/web/randomx.mjs</code> with its license in <code>consoleminer/web/RANDOMX-JS-LICENSE</code>.</p>
+</section>
+
+<section id="swaps">
+<h2>Swap outputs</h2>
+<p>CONSOLE supports conditional UTXO outputs for cross-chain atomic swaps while keeping RandomX proof-of-work unchanged. Swap conditions are encoded in a <code>consoles1…</code> output address (293 characters: prefix + 276 hex payload + 8 hex checksum).</p>
+<ul>
+<li><strong>Mode 1 — 2-of-2 adaptor swap:</strong> claim path requires signatures from both claim keys; refund path requires the refund key at/after <code>lock_height</code>. Used for scriptless Ed25519/adaptor swaps such as CONSOLE↔XMR.</li>
+<li><strong>Mode 2 — HTLC:</strong> claim path requires the claim key signature plus the 32-byte SHA-256 preimage; refund path requires the refund key at/after <code>lock_height</code>. Used for Bitcoin-style hashlock swaps.</li>
+</ul>
+<p>Normal inputs keep their 128-hex Ed25519 witness. Swap inputs use a 256-hex two-signature witness (2-of-2 claim), a 192-hex signature+preimage witness (HTLC claim), or a 128-hex signature (refund after lock height). Transaction ids and sighashes still commit to the swap address.</p>
+<p>The Rust wallet exposes builders for swap addresses, funding transactions, 2-of-2 claims, HTLC claims and refunds. A cross-chain swap coordinator/market-maker is a separate service built on these primitives.</p>
 </section>
 
 <section id="wallet">

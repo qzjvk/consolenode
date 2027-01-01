@@ -63,6 +63,22 @@ pub struct BlockIndex {
     pub target: u64,
 }
 
+@derive(Eq, Show)
+pub struct SwapSpec {
+    pub mode: u64,          // 1 = 2-of-2 adaptor/refund, 2 = hashlock HTLC/refund
+    pub lock_height: u64,   // refund allowed at/after this height
+    pub claim1: str,        // 64 hex pubkey
+    pub claim2: str,        // 64 hex pubkey (mode 1); zeros for mode 2
+    pub refund: str,        // 64 hex pubkey
+    pub hash: str,          // 64 hex sha256(preimage) for mode 2; zeros for mode 1
+}
+
+pub const SWAP_ADDR_PREFIX: str = "consoles1"
+pub const SWAP_ADDR_PAYLOAD_BYTES: u64 = 138u64
+pub const SWAP_ADDR_LEN: u64 = 293u64  // 9 prefix + 276 hex payload + 8 checksum
+pub const SWAP_MODE_2OF2: u64 = 1u64
+pub const SWAP_MODE_HTLC: u64 = 2u64
+
 @derive(std.Json, Eq, Show)
 pub struct Utxo {
     pub txid: str,
@@ -175,6 +191,104 @@ pub fn verify_hex_signature(pubkey_hex: str, message: str, signature_hex: str) -
     std.crypto.ed25519_verify_bytes(pk, msg, sig) == .Valid
 }
 
+fn write_u64_le_at(mut b: [u8; 138], off: u64, v: u64) {
+    for i in 0..8u64 {
+        b[off + i] = ((v >> (8u64 * i).to_u32()) & 0xFFu64).to_u8()
+    }
+}
+
+pub fn swap_address(spec: SwapSpec) -> Result<str, Error> {
+    if spec.mode != SWAP_MODE_2OF2 && spec.mode != SWAP_MODE_HTLC {
+        return .Err(Error { message: "invalid swap mode" })
+    }
+    if spec.lock_height == 0u64 {
+        return .Err(Error { message: "swap lock height must be > 0" })
+    }
+    if spec.claim1.len() != 64u64 || !all_hex(spec.claim1) || spec.claim2.len() != 64u64 || !all_hex(spec.claim2)
+        || spec.refund.len() != 64u64 || !all_hex(spec.refund) || spec.hash.len() != 64u64 || !all_hex(spec.hash) {
+        return .Err(Error { message: "invalid swap address hex fields" })
+    }
+    let payload: [u8; 138] = [0u8; 138]
+    payload[0] = 1u8
+    payload[1] = spec.mode.to_u8()
+    write_u64_le_at(mut payload, 2u64, spec.lock_height)
+    let p1: [u8; 32] = [0u8; 32]
+    let p2: [u8; 32] = [0u8; 32]
+    let pr: [u8; 32] = [0u8; 32]
+    let ph: [u8; 32] = [0u8; 32]
+    let n1: u64 = std.enc.hex_decode(spec.claim1.clone(), mut p1) ?? 0u64
+    let n2: u64 = std.enc.hex_decode(spec.claim2.clone(), mut p2) ?? 0u64
+    let nr: u64 = std.enc.hex_decode(spec.refund.clone(), mut pr) ?? 0u64
+    let nh: u64 = std.enc.hex_decode(spec.hash.clone(), mut ph) ?? 0u64
+    if n1 != 32u64 || n2 != 32u64 || nr != 32u64 || nh != 32u64 {
+        return .Err(Error { message: "invalid swap public key encoding" })
+    }
+    for i in 0..32u64 {
+        payload[10u64 + i] = p1[i]
+        payload[42u64 + i] = p2[i]
+        payload[74u64 + i] = pr[i]
+        payload[106u64 + i] = ph[i]
+    }
+    let payload_hex: str = std.enc.hex_str(payload)
+    let ck: str = sha256_hex("CONSOLE-SWAP-ADDR-v1\n${payload_hex}")[0..8].clone()
+    .Ok("${SWAP_ADDR_PREFIX}${payload_hex}${ck}")
+}
+
+pub fn parse_swap_address(addr: str) -> Result<SwapSpec, Error> {
+    if !addr.starts_with(SWAP_ADDR_PREFIX) || addr.len() != SWAP_ADDR_LEN {
+        return .Err(Error { message: "not a swap address" })
+    }
+    let payload_hex: str = addr[9..285].clone()
+    let ck: str = addr[285..293].clone()
+    if !all_hex(payload_hex) || !all_hex(ck) {
+        return .Err(Error { message: "invalid swap address encoding" })
+    }
+    let expect: str = sha256_hex("CONSOLE-SWAP-ADDR-v1\n${payload_hex}")[0..8].clone()
+    if expect != ck {
+        return .Err(Error { message: "invalid swap address checksum" })
+    }
+    let payload: [u8; 138] = [0u8; 138]
+    let np: u64 = std.enc.hex_decode(payload_hex, mut payload) ?? 0u64
+    if np != 138u64 || payload[0] != 1u8 {
+        return .Err(Error { message: "unsupported swap address version" })
+    }
+    let mode: u64 = payload[1].to_u64()
+    if mode != SWAP_MODE_2OF2 && mode != SWAP_MODE_HTLC {
+        return .Err(Error { message: "invalid swap mode" })
+    }
+    let lh: u64 = 0u64
+    for i in 0..8u64 {
+        lh = lh | (payload[2u64 + i].to_u64() << (8u64 * i).to_u32())
+    }
+    if lh == 0u64 { return .Err(Error { message: "invalid swap lock height" }) }
+    let p1: [u8; 32] = [0u8; 32]
+    let p2: [u8; 32] = [0u8; 32]
+    let pr: [u8; 32] = [0u8; 32]
+    let ph: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 {
+        p1[i] = payload[10u64 + i]
+        p2[i] = payload[42u64 + i]
+        pr[i] = payload[74u64 + i]
+        ph[i] = payload[106u64 + i]
+    }
+    .Ok(SwapSpec {
+        mode: mode,
+        lock_height: lh,
+        claim1: std.enc.hex_str(p1),
+        claim2: std.enc.hex_str(p2),
+        refund: std.enc.hex_str(pr),
+        hash: std.enc.hex_str(ph),
+    })
+}
+
+pub fn valid_output_address(addr: str) -> bool {
+    if valid_address(addr.clone()) { return true }
+    match parse_swap_address(addr) {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
 pub fn tx_body(tx: Tx) -> str {
     let s: str = std.text.with_capacity(256u64 + tx.inputs.len() * 96u64 + tx.outputs.len() * 96u64)
     s.push("CONSOLE-TX-v1\nversion=${tx.version}\nlocktime=${tx.locktime}\n")
@@ -260,14 +374,15 @@ pub fn valid_tx_shape(tx: Tx) -> Result<(), Error> {
         if inp.prev_txid.len() != 64u64 || !all_hex(inp.prev_txid) {
             return .Err(Error { message: "invalid input txid" })
         }
-        if inp.signature.len() != 128u64 || !all_hex(inp.signature) {
-            return .Err(Error { message: "invalid input signature encoding" })
+        let sl: u64 = inp.signature.len()
+        if !(sl == 128u64 || sl == 192u64 || sl == 256u64) || !all_hex(inp.signature) {
+            return .Err(Error { message: "invalid input signature/witness encoding" })
         }
     }
     for j in 0..tx.outputs.len() {
         let out: TxOut = tx.outputs[j].clone()
         if out.amount == 0u64 { return .Err(Error { message: "zero-value output" }) }
-        if !valid_address(out.address) { return .Err(Error { message: "invalid output address" }) }
+        if !valid_output_address(out.address) { return .Err(Error { message: "invalid output address" }) }
     }
     .Ok(())
 }

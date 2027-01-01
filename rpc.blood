@@ -274,7 +274,7 @@ pub layer NodeApiLive(move state: std.sync.Shared<std.sync.Mutex<consolenode.nod
 
     fn balance(address: str, req: http.Request) -> http.Response {
         let _ = req
-        if !consolenode.spec.valid_address(address) {
+        if !consolenode.spec.valid_output_address(address.clone()) {
             return json_error(400u16, "invalid CONSOLE address")
         }
         let body: BalanceBody = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> BalanceBody {
@@ -292,7 +292,7 @@ pub layer NodeApiLive(move state: std.sync.Shared<std.sync.Mutex<consolenode.nod
 
     fn utxos(address: str, req: http.Request) -> http.Response {
         let _ = req
-        if !consolenode.spec.valid_address(address) {
+        if !consolenode.spec.valid_output_address(address.clone()) {
             return json_error(400u16, "invalid CONSOLE address")
         }
         let body: UtxoListBody = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> UtxoListBody {

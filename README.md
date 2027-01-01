@@ -32,6 +32,7 @@ Transparent UTXO model: each input spends a previous output and carries an Ed255
 - **Full chain validation**: genesis, headers, PoW target, RandomX hash, seed hash, tx_root, coinbase reward (subsidy + fees), per-tx UTXO/signature/fee checks and maturity.
 - **Durable storage**: atomic `chain.json` (tip, UTXO set, mempool, header index) plus `blocks/<height>.json`; crash-safe write ordering (block then chain).
 - **Built-in Stratum pool** (`--stratum-port 3333`): XMRig/consoleminer compatible login/job/submit/keepalive, non-blocking multiplexed event loop (up to 128 concurrent miners), per-miner block templates, new-job pushes when the tip changes, stale-share rejection, coinbase paid to the miner's login address.
+- **Swap-ready UTXOs**: conditional swap outputs encoded as `consoles1…` addresses: 2-of-2 claim/refund with absolute lock height (adaptor-signature swaps) and SHA-256 HTLC claim/refund paths; normal transactions and RandomX mining are unchanged.
 - **HTTP JSON RPC + P2P** (`--port 18081`): wallet/node queries, transaction submission, block serving and peer sync.
 - **Peer sync** (`--peer URL`): longest-chain pull, common-ancestor detection, automatic rollback/reorg rebuild, periodic sync, mempool not yet gossiped beyond blocks (wallet submits to the node it trusts).
 - **Security headers** on all HTTP responses, loopback binds by default, bounded request bodies, strict address/amount validation.

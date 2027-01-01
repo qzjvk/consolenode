@@ -82,3 +82,84 @@ test "mempool application updates utxos and balances" {
     assert next.len() == 1u64
     assert next[0].amount == 50_000_000u64 - consolenode.spec.MIN_FEE
 }
+
+fn swap_utxo(addr: str, amount: u64) -> consolenode.spec.Utxo {
+    consolenode.spec.Utxo {
+        txid: consolenode.spec.sha256_hex("swap-prev"), index: 0u64,
+        address: addr.clone(), amount: amount, height: 1u64, coinbase: false,
+    }
+}
+
+test "2-of-2 swap claim and timelocked refund" {
+    let c1: [u8; 32] = tseed(11u8)
+    let c2: [u8; 32] = tseed(12u8)
+    let rk: [u8; 32] = tseed(13u8)
+    let dest: str = consolenode.spec.address_from_seed(tseed(99u8))
+    let z: str = "0".repeat(64u64)
+    let sw = consolenode.spec.SwapSpec {
+        mode: consolenode.spec.SWAP_MODE_2OF2, lock_height: 100u64,
+        claim1: consolenode.spec.pubkey_hex(c1), claim2: consolenode.spec.pubkey_hex(c2),
+        refund: consolenode.spec.pubkey_hex(rk), hash: z,
+    }
+    let saddr: str = match consolenode.spec.swap_address(sw) { .Ok(v) => v, .Err(_) => { assert false; "".clone() } }
+    let utxos: Vec<consolenode.spec.Utxo> = [swap_utxo(saddr.clone(), 100_000u64)]
+    let claim = consolenode.spec.Tx {
+        version: 1u64,
+        inputs: [consolenode.spec.TxIn { prev_txid: utxos[0].txid.clone(), prev_index: 0u64, signature: "".clone() }],
+        outputs: [consolenode.spec.TxOut { address: dest.clone(), amount: 90_000u64 }],
+        locktime: 0u64,
+    }
+    let sh: str = consolenode.spec.tx_sighash(claim.clone())
+    claim.inputs[0].signature = "${consolenode.spec.sign_hex(c1, sh.clone())}${consolenode.spec.sign_hex(c2, sh.clone())}"
+    let cr = validate_tx(utxos.clone(), claim.clone(), 50u64)
+    assert cr.is_ok()
+    // one signature / wrong sig fails
+    let bad = claim.clone()
+    bad.inputs[0].signature = consolenode.spec.sign_hex(c1, sh.clone())
+    assert validate_tx(utxos.clone(), bad, 50u64).is_err()
+    let refund = consolenode.spec.Tx {
+        version: 1u64,
+        inputs: [consolenode.spec.TxIn { prev_txid: utxos[0].txid.clone(), prev_index: 0u64, signature: "".clone() }],
+        outputs: [consolenode.spec.TxOut { address: dest.clone(), amount: 90_000u64 }],
+        locktime: 0u64,
+    }
+    refund.inputs[0].signature = consolenode.spec.sign_hex(rk, consolenode.spec.tx_sighash(refund.clone()))
+    assert validate_tx(utxos.clone(), refund.clone(), 99u64).is_err()
+    assert validate_tx(utxos.clone(), refund.clone(), 100u64).is_ok()
+}
+
+test "HTLC swap claim reveals preimage and refund after timeout" {
+    let c1: [u8; 32] = tseed(21u8)
+    let rk: [u8; 32] = tseed(23u8)
+    let dest: str = consolenode.spec.address_from_seed(tseed(99u8))
+    let pre: str = "0".repeat(64u64)
+    let hash: str = "66687aadf862bd776c8fc18b8e9f8e20089714856ee233b3902a591d0d5f2925".clone()
+    let sw = consolenode.spec.SwapSpec {
+        mode: consolenode.spec.SWAP_MODE_HTLC, lock_height: 200u64,
+        claim1: consolenode.spec.pubkey_hex(c1), claim2: "0".repeat(64u64),
+        refund: consolenode.spec.pubkey_hex(rk), hash: hash,
+    }
+    let saddr: str = match consolenode.spec.swap_address(sw) { .Ok(v) => v, .Err(_) => { assert false; "".clone() } }
+    let utxos: Vec<consolenode.spec.Utxo> = [swap_utxo(saddr.clone(), 100_000u64)]
+    let claim = consolenode.spec.Tx {
+        version: 1u64,
+        inputs: [consolenode.spec.TxIn { prev_txid: utxos[0].txid.clone(), prev_index: 0u64, signature: "".clone() }],
+        outputs: [consolenode.spec.TxOut { address: dest.clone(), amount: 90_000u64 }],
+        locktime: 0u64,
+    }
+    let sh: str = consolenode.spec.tx_sighash(claim.clone())
+    claim.inputs[0].signature = "${consolenode.spec.sign_hex(c1, sh.clone())}${pre.clone()}"
+    assert validate_tx(utxos.clone(), claim.clone(), 50u64).is_ok()
+    let badpre = "1".repeat(64u64)
+    claim.inputs[0].signature = "${consolenode.spec.sign_hex(c1, sh.clone())}${badpre}"
+    assert validate_tx(utxos.clone(), claim.clone(), 50u64).is_err()
+    let refund = consolenode.spec.Tx {
+        version: 1u64,
+        inputs: [consolenode.spec.TxIn { prev_txid: utxos[0].txid.clone(), prev_index: 0u64, signature: "".clone() }],
+        outputs: [consolenode.spec.TxOut { address: dest.clone(), amount: 90_000u64 }],
+        locktime: 0u64,
+    }
+    refund.inputs[0].signature = consolenode.spec.sign_hex(rk, consolenode.spec.tx_sighash(refund.clone()))
+    assert validate_tx(utxos.clone(), refund.clone(), 199u64).is_err()
+    assert validate_tx(utxos.clone(), refund.clone(), 200u64).is_ok()
+}

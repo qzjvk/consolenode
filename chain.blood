@@ -143,6 +143,7 @@ pub fn validate_tx(utxos: Vec<consolenode.spec.Utxo>, tx: consolenode.spec.Tx, s
         }
     }
     let total_in: u64 = 0u64
+    let sighash: str = consolenode.spec.tx_sighash(tx.clone())
     for k in 0..tx.inputs.len() {
         let inp: consolenode.spec.TxIn = tx.inputs[k].clone()
         let u_opt: Option<consolenode.spec.Utxo> = find_utxo(utxos, inp.prev_txid.clone(), inp.prev_index)
@@ -153,13 +154,67 @@ pub fn validate_tx(utxos: Vec<consolenode.spec.Utxo>, tx: consolenode.spec.Tx, s
         if u.coinbase && u.height + consolenode.spec.COINBASE_MATURITY > spend_height {
             return .Err("coinbase output not mature")
         }
-        let pk: Result<str, consolenode.spec.Error> = consolenode.spec.pubkey_of_address(u.address.clone())
-        let pk_hex: str = match pk {
-            .Ok(v) => v,
-            .Err(e) => return .Err(e.message),
-        }
-        if !consolenode.spec.verify_hex_signature(pk_hex, consolenode.spec.tx_sighash(tx.clone()), inp.signature.clone()) {
-            return .Err("invalid transaction signature")
+        let swap_res: Result<consolenode.spec.SwapSpec, consolenode.spec.Error> = consolenode.spec.parse_swap_address(u.address.clone())
+        match swap_res {
+            .Ok(sw) => {
+                let sig: str = inp.signature.clone()
+                if sw.mode == consolenode.spec.SWAP_MODE_2OF2 {
+                    if sig.len() == 256u64 && consolenode.spec.all_hex(sig.clone()) {
+                        let s1: str = sig[0..128].clone()
+                        let s2: str = sig[128..256].clone()
+                        if !consolenode.spec.verify_hex_signature(sw.claim1.clone(), sighash.clone(), s1)
+                            || !consolenode.spec.verify_hex_signature(sw.claim2.clone(), sighash.clone(), s2) {
+                            return .Err("invalid 2-of-2 swap claim signature")
+                        }
+                    } else if sig.len() == 128u64 && consolenode.spec.all_hex(sig.clone()) {
+                        if spend_height < sw.lock_height {
+                            return .Err("swap refund is locked until lock_height")
+                        }
+                        if !consolenode.spec.verify_hex_signature(sw.refund.clone(), sighash.clone(), sig) {
+                            return .Err("invalid swap refund signature")
+                        }
+                    } else {
+                        return .Err("invalid 2-of-2 swap witness")
+                    }
+                } else {
+                    if sig.len() == 192u64 && consolenode.spec.all_hex(sig.clone()) {
+                        let s1: str = sig[0..128].clone()
+                        let pre_hex: str = sig[128..192].clone()
+                        let pre_res: Result<Vec<u8>, std.Malformed> = try std.enc.hex_decode_vec(pre_hex)
+                        let pre: Vec<u8> = match pre_res {
+                            .Ok(v) => v,
+                            .Err(_) => return .Err("invalid swap preimage encoding"),
+                        }
+                        if pre.len() != 32u64 { return .Err("invalid swap preimage length") }
+                        let digest: [u8; 32] = std.crypto.sha256(pre)
+                        if std.enc.hex_str(digest) != sw.hash {
+                            return .Err("swap hashlock mismatch")
+                        }
+                        if !consolenode.spec.verify_hex_signature(sw.claim1.clone(), sighash.clone(), s1) {
+                            return .Err("invalid swap claim signature")
+                        }
+                    } else if sig.len() == 128u64 && consolenode.spec.all_hex(sig.clone()) {
+                        if spend_height < sw.lock_height {
+                            return .Err("swap refund is locked until lock_height")
+                        }
+                        if !consolenode.spec.verify_hex_signature(sw.refund.clone(), sighash.clone(), sig) {
+                            return .Err("invalid swap refund signature")
+                        }
+                    } else {
+                        return .Err("invalid swap witness")
+                    }
+                }
+            },
+            .Err(_) => {
+                let pk: Result<str, consolenode.spec.Error> = consolenode.spec.pubkey_of_address(u.address.clone())
+                let pk_hex: str = match pk {
+                    .Ok(v) => v,
+                    .Err(e) => return .Err(e.message),
+                }
+                if !consolenode.spec.verify_hex_signature(pk_hex, sighash.clone(), inp.signature.clone()) {
+                    return .Err("invalid transaction signature")
+                }
+            },
         }
         total_in = total_in + u.amount
     }

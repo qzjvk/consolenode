@@ -44,3 +44,19 @@ test "emission schedule" {
     assert block_subsidy(HALVING_INTERVAL) == 25u64 * COIN
     assert block_subsidy(HALVING_INTERVAL * 20u64) == TAIL_SUBSIDY
 }
+
+test "swap addresses encode and reject tampering" {
+    let pk1: str = pubkey_hex(test_seed(11u8))
+    let pk2: str = pubkey_hex(test_seed(12u8))
+    let rk: str = pubkey_hex(test_seed(13u8))
+    let z: str = "0".repeat(64u64)
+    let spec = SwapSpec { mode: SWAP_MODE_2OF2, lock_height: 1234u64, claim1: pk1.clone(), claim2: pk2.clone(), refund: rk.clone(), hash: z.clone() }
+    let addr: str = match swap_address(spec.clone()) { .Ok(v) => v, .Err(_) => { assert false; "".clone() } }
+    assert valid_output_address(addr.clone())
+    assert !valid_address(addr.clone())
+    let parsed = match parse_swap_address(addr.clone()) { .Ok(v) => v, .Err(_) => { assert false; spec.clone() } }
+    assert parsed.mode == SWAP_MODE_2OF2 && parsed.lock_height == 1234u64
+    assert parsed.claim1 == pk1 && parsed.claim2 == pk2 && parsed.refund == rk
+    let bad: str = "${addr[0..addr.len() - 1u64]}1"
+    assert !valid_output_address(bad)
+}

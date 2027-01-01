@@ -34,7 +34,7 @@ Transparent UTXO model: each input spends a previous output and carries an Ed255
 - **Built-in Stratum pool** (`--stratum-port 3333`): XMRig/consoleminer compatible login/job/submit/keepalive, non-blocking multiplexed event loop (up to 128 concurrent miners), per-miner block templates, new-job pushes when the tip changes, stale-share rejection, coinbase paid to the miner's login address.
 - **Swap-ready UTXOs**: conditional swap outputs encoded as `consoles1…` addresses: 2-of-2 claim/refund with absolute lock height (adaptor-signature swaps) and SHA-256 HTLC claim/refund paths; normal transactions and RandomX mining are unchanged.
 - **HTTP JSON RPC + P2P** (`--port 18081`): wallet/node queries, transaction submission, block serving and peer sync.
-- **Peer sync** (`--peer URL`): longest-chain pull, common-ancestor detection, automatic rollback/reorg rebuild, periodic sync, mempool not yet gossiped beyond blocks (wallet submits to the node it trusts).
+- **Peer sync** (`--peer URL`): longest-chain pull, common-ancestor detection, automatic rollback/reorg rebuild, periodic sync, and bidirectional mempool gossip (pending transactions are pulled from and pushed to every configured peer, so any connected node propagates submissions to miners).
 - **Security headers** on all HTTP responses, loopback binds by default, bounded request bodies, strict address/amount validation.
 
 ## Quick start
@@ -157,5 +157,5 @@ docs-site/          plain HTML documentation served at docs.qzjvk.link
 
 - **Privacy**: this release uses transparent UTXO amounts and Ed25519 keys (auditable, simple). It is a solid PoW chain foundation; RingCT/CLSAG stealth-address privacy is future work and the existing swap whitepaper references would need an updated chain adapter.
 - **Reorg depth**: sync finds the common ancestor and rebuilds UTXO state from stored blocks; very deep reorgs are possible but expensive.
-- **Mempool/block gossip push** is not yet implemented between peers (periodic block pull sync only); Stratum mining supports many concurrent miners locally and through the WSS bridge.
+- **Mempool gossip** uses periodic pull/push reconciliation between configured peers; every node should list at least one reachable peer to stay connected (multi-hop propagation works across a connected peer graph). Stratum mining supports many concurrent miners locally and through the WSS bridge.
 - Blood 0.0.29 is pre-alpha; native RandomX is linked through Blood FFI (trusted dependency, BSD-3-Clause).

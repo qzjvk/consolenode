@@ -127,6 +127,21 @@ pub fn sync_peer(mut state: std.sync.Shared<std.sync.Mutex<consolenode.node.Node
     .Ok(applied)
 }
 
+fn post_tx(url: str, tx: consolenode.spec.Tx) -> Result<(), str> needs { http.Client } {
+    let body: str = std.json.encode(tx)
+    let req: http.ClientRequest = http.ClientRequest.post(url)
+        .with_text_body(body)
+        .with_max_response_bytes(1_048_576u64)
+        .with_timeout(http.ClientTimeout { total_ms: 10_000u64 })
+    let res: Result<http.ClientResponse, http.ClientError> = try http.Client.execute(req)
+    let resp: http.ClientResponse = match res {
+        .Ok(r) => r,
+        .Err(e) => return .Err("request failed: ${e.describe()}"),
+    }
+    if !resp.is_ok() { return .Err("HTTP ${resp.status}") }
+    .Ok(())
+}
+
 fn sync_mempool(mut state: std.sync.Shared<std.sync.Mutex<consolenode.node.NodeState>>, peer: str) -> Result<u64, str>
     needs { http.Client, std.sys.Fs } {
     let mp: consolenode.rpc.MempoolBody = match get_json<consolenode.rpc.MempoolBody>(
@@ -135,10 +150,21 @@ fn sync_mempool(mut state: std.sync.Shared<std.sync.Mutex<consolenode.node.NodeS
         .Ok(v) => v,
         .Err(err) => return .Err(err),
     }
-    let added: u64 = 0u64
+    let peer_ids: Vec<str> = []
     for i in 0..mp.transactions.len() {
-        let tx: consolenode.spec.Tx = mp.transactions[i].clone()
-        let id: str = consolenode.spec.txid(tx.clone())
+        peer_ids.push(consolenode.spec.txid(mp.transactions[i].clone()))
+    }
+    let local_txs: Vec<consolenode.spec.Tx> = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> Vec<consolenode.spec.Tx> {
+        ns.chain.mempool.clone()
+    })
+    let local_ids: Vec<str> = []
+    for i in 0..local_txs.len() {
+        local_ids.push(consolenode.spec.txid(local_txs[i].clone()))
+    }
+    let synced: u64 = 0u64
+    // Pull peer transactions we do not have yet.
+    for i in 0..mp.transactions.len() {
+        let id: str = peer_ids[i].clone()
         let already: bool = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> bool {
             let found: bool = false
             for j in 0..ns.chain.mempool.len() {
@@ -148,14 +174,28 @@ fn sync_mempool(mut state: std.sync.Shared<std.sync.Mutex<consolenode.node.NodeS
         })
         if already { continue }
         let res: Result<str, str> = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> Result<str, str> {
-            consolenode.node.submit_tx(mut ns, tx.clone())
+            consolenode.node.submit_tx(mut ns, mp.transactions[i].clone())
         })
         match res {
-            .Ok(_) => { added = added + 1u64 },
+            .Ok(_) => { synced = synced + 1u64 },
             .Err(_) => (),
         }
     }
-    .Ok(added)
+    // Push local transactions the peer does not have yet (works for one-way peers too).
+    for i in 0..local_txs.len() {
+        let id: str = local_ids[i].clone()
+        let on_peer: bool = false
+        for j in 0..peer_ids.len() {
+            if peer_ids[j] == id { on_peer = true }
+        }
+        if on_peer { continue }
+        let res: Result<(), str> = post_tx(join_url(peer.clone(), "/p2p/tx"), local_txs[i].clone())
+        match res {
+            .Ok(_) => { synced = synced + 1u64 },
+            .Err(_) => (),
+        }
+    }
+    .Ok(synced)
 }
 
 pub fn sync_once(mut state: std.sync.Shared<std.sync.Mutex<consolenode.node.NodeState>>, now: u64) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio, consolenode.rx.RandomX } {
@@ -179,7 +219,7 @@ pub fn sync_once(mut state: std.sync.Shared<std.sync.Mutex<consolenode.node.Node
         match mres {
             .Ok(m) => {
                 if m > 0u64 {
-                    std.sys.Stdio.write_out("p2p: relayed ${m} mempool tx(s) from ${peer}\n") ?? ()
+                    std.sys.Stdio.write_out("p2p: synced ${m} mempool tx(s) with ${peer}\n") ?? ()
                 }
             },
             .Err(_) => (),

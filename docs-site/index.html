@@ -16,6 +16,7 @@
 <nav aria-label="Contents">
 <h2>Contents</h2>
 <ul>
+<li><a href="#launch">Launch video</a></li>
 <li><a href="#websites">Websites and repositories</a></li>
 <li><a href="#chain">How the chain works</a></li>
 <li><a href="#node">Node and RPC</a></li>
@@ -28,6 +29,16 @@
 </ul>
 </nav>
 
+<section id="launch">
+<h2>Launch video</h2>
+<p>A short launch video for the CONSOLE blockchain (24 seconds, with sound).</p>
+<p><video controls poster="launch_poster.png" width="960" preload="metadata">
+<source src="launch.mp4" type="video/mp4">
+Your browser does not support HTML video. <a href="launch.mp4">Download the launch video (MP4, 2.1 MB)</a>.
+</video></p>
+<p>Direct link: <a href="launch.mp4">https://docs.qzjvk.link/launch.mp4</a></p>
+</section>
+
 <section id="websites">
 <h2>Websites and repositories</h2>
 <h3>Websites</h3>
@@ -35,7 +46,7 @@
 <li><a href="https://console.qzjvk.link">https://console.qzjvk.link</a> — public CONSOLE node RPC and WebSocket Stratum pool.</li>
 <li><a href="https://miner.qzjvk.link">https://miner.qzjvk.link</a> — mine CONSOLE directly in your browser with WebAssembly RandomX.</li>
 <li><a href="https://hash.qzjvk.link">https://hash.qzjvk.link</a> — live CONSOLE network hashrate dashboard.</li>
-<li><a href="https://docs.qzjvk.link">https://docs.qzjvk.link</a> — this documentation page.</li>
+<li><a href="https://docs.qzjvk.link">https://docs.qzjvk.link</a> — this documentation page, including the <a href="https://docs.qzjvk.link/launch.mp4">CONSOLE launch video</a>.</li>
 </ul>
 <h3>Repositories</h3>
 <ul>
@@ -172,7 +183,7 @@ cargo build --release
 <li><code>.deposit &lt;txid&gt;</code> — credits a confirmed transfer that paid your personal bridge address.</li>
 <li><code>.link &lt;console1... address&gt;</code> — links your wallet address to your Discord account; the response is sent privately via DM (or ephemeral <code>/link</code>).</li>
 <li><code>.unlink</code> — removes your linked wallet privately via DM.</li>
-<li><code>.lb</code> — one unified leaderboard combining each holder's Discord balance + linked wallet balance, with a wealth distribution chart showing the cumulative share held by the top 1%, 10% and 50% of holders.</li>
+<li><code>.lb</code> — one unified leaderboard combining each holder's Discord balance + linked wallet balance, with wealth distribution numbers for the top 1%, 10% and 50% of holders plus an inflation-adjusted line chart showing every holder's share of total Discord supply over time.</li>
 <li><code>.bal</code> — shows your Discord balance, rank, streak and a balance-history chart reconstructed from your transaction ledger. Also <code>/bal</code>.</li>
 </ul>
 <p>Each bridge deposit is credited once per (txid, user). The scanner credits only outputs paying that user's personal bridge address, never liquidity-wallet change. Mining bridge rewards directly to the personal address from the browser miner or <code>consoleminer</code> is supported. The bridge wallet seed is stored only in the host's gitignored environment file, never in any repository.</p>

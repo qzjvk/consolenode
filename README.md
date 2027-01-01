@@ -72,6 +72,7 @@ curl -s https://console.qzjvk.link/health
 
 - Browser miner: https://miner.qzjvk.link
 - Docs: https://docs.qzjvk.link
+- Launch video: https://docs.qzjvk.link/launch.mp4
 - Public node RPC / Stratum WSS / service info: https://console.qzjvk.link
 
 Run a second node peering with the first:

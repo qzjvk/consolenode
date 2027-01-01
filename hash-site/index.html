@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CONSOLE Network Hashrate</title>
+<style>
+  :root { color-scheme: dark; --bg:#0b0d12; --card:#141923; --line:#283142; --text:#e8edf5; --muted:#9aa7ba; --accent:#53e08a; --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:radial-gradient(1200px 600px at 50% -10%, #172033 0%, var(--bg) 55%); color:var(--text); font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  main { max-width:920px; margin:0 auto; padding:32px 18px 48px; }
+  h1 { margin:0 0 6px; font-size:30px; letter-spacing:-0.02em; }
+  .sub { margin:0 0 18px; color:var(--muted); }
+  a { color:var(--accent); text-decoration:none; } a:hover { text-decoration:underline; }
+  .links { display:flex; flex-wrap:wrap; gap:10px 16px; margin-bottom:20px; }
+  .hero { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:22px 24px; margin-bottom:16px; }
+  .hero .label { font-size:12px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); }
+  .hero .value { font:700 42px/1.15 var(--mono); color:var(--accent); margin:4px 0 2px; }
+  .hero .note { color:var(--muted); font-size:13px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; margin-bottom:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+  .card .label { font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); }
+  .card strong { display:block; font:15px var(--mono); margin-top:4px; word-break:break-word; }
+  table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  th,td { text-align:left; padding:9px 12px; border-bottom:1px solid var(--line); font:13px var(--mono); }
+  th { color:var(--muted); font:11px system-ui,sans-serif; text-transform:uppercase; letter-spacing:.06em; }
+  tr:last-child td { border-bottom:0; }
+  footer { color:var(--muted); font-size:12px; margin-top:20px; }
+  code { font-family:var(--mono); color:#cfe9d9; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>CONSOLE Network Hashrate</h1>
+    <p class="sub">Live estimate from recent CONSOLE blocks.</p>
+    <nav class="links">
+      <a href="https://miner.qzjvk.link">Mine in browser</a>
+      <a href="https://docs.qzjvk.link">Docs</a>
+      <a href="https://console.qzjvk.link">Node RPC</a>
+      <a href="https://github.com/qzjvk/consolenode">consolenode</a>
+      <a href="https://github.com/qzjvk/consoleminer">consoleminer</a>
+    </nav>
+  </header>
+
+  <section class="hero">
+    <div class="label">Estimated network hashrate</div>
+    <div class="value" id="hashrate">—</div>
+    <div class="note" id="hashrate-note">Loading…</div>
+  </section>
+
+  <section class="grid">
+    <div class="card"><span class="label">Chain height</span><strong id="height">—</strong></div>
+    <div class="card"><span class="label">Difficulty (hashes / block)</span><strong id="difficulty">—</strong></div>
+    <div class="card"><span class="label">Avg block time</span><strong id="blocktime">—</strong></div>
+    <div class="card"><span class="label">Stratum miners connected</span><strong id="clients">—</strong></div>
+    <div class="card"><span class="label">Total supply</span><strong id="supply">—</strong></div>
+    <div class="card"><span class="label">Peers</span><strong id="peers">—</strong></div>
+    <div class="card"><span class="label">Last block age</span><strong id="blockage">—</strong></div>
+    <div class="card"><span class="label">Updated</span><strong id="updated">—</strong></div>
+  </section>
+
+  <table>
+    <thead><tr><th>Window</th><th>Blocks</th><th>Elapsed</th><th>Avg block time</th><th>Estimated hashrate</th></tr></thead>
+    <tbody id="windows"><tr><td colspan="5">Loading…</td></tr></tbody>
+  </table>
+
+  <footer>
+    <p>Hashrate = Σ (2<sup>64</sup> / target) ÷ elapsed time over the window. Values fluctuate with block time variance and difficulty retargeting every 60 blocks. JSON: <a href="/api/network"><code>/api/network</code></a>.</p>
+  </footer>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+function fmtRate(h) {
+  if (h == null || !isFinite(h)) return '—';
+  if (h >= 1e9) return (h / 1e9).toFixed(2) + ' GH/s';
+  if (h >= 1e6) return (h / 1e6).toFixed(2) + ' MH/s';
+  if (h >= 1e3) return (h / 1e3).toFixed(2) + ' kH/s';
+  return h.toFixed(1) + ' H/s';
+}
+function fmtDur(s) {
+  if (s == null) return '—';
+  s = Math.round(s);
+  if (s < 60) return s + 's';
+  const m = Math.floor(s / 60), r = s % 60;
+  if (m < 60) return r ? `${m}m ${r}s` : `${m}m`;
+  const h = Math.floor(m / 60), mm = m % 60;
+  return mm ? `${h}h ${mm}m` : `${h}h`;
+}
+function fmtAmt(a) {
+  if (a == null) return '—';
+  return (a / 1e8).toLocaleString(undefined, { maximumFractionDigits: 4 }) + ' CONSOLE';
+}
+async function refresh() {
+  try {
+    const res = await fetch('/api/network', { cache: 'no-store' });
+    const d = await res.json();
+    if (!d.ok) throw new Error('bad response');
+    $('hashrate').textContent = fmtRate(d.hashrate);
+    $('hashrate-note').textContent = d.window
+      ? `Last ${d.window.blocks}-block window · ${fmtDur(d.window.seconds)} elapsed · avg ${fmtDur(d.window.avg_block_time)}/block`
+      : 'Not enough blocks yet';
+    $('height').textContent = d.height;
+    $('difficulty').textContent = Math.round(d.difficulty).toLocaleString();
+    $('blocktime').textContent = d.window ? fmtDur(d.window.avg_block_time) : '—';
+    $('clients').textContent = d.stratum_clients == null ? '—' : d.stratum_clients;
+    $('supply').textContent = fmtAmt(d.total_supply_atomic);
+    $('peers').textContent = d.peers;
+    $('blockage').textContent = d.last_block_age == null ? '—' : fmtDur(d.last_block_age);
+    $('updated').textContent = new Date(d.updated_at * 1000).toLocaleTimeString();
+    const rows = [];
+    for (const n of ['10', '20', '30', '60']) {
+      const w = d.windows && d.windows[n];
+      if (!w) continue;
+      rows.push(`<tr><td>${n} blocks</td><td>${w.blocks}</td><td>${fmtDur(w.seconds)}</td><td>${fmtDur(w.avg_block_time)}</td><td>${fmtRate(w.hashrate)}</td></tr>`);
+    }
+    $('windows').innerHTML = rows.length ? rows.join('') : '<tr><td colspan="5">Waiting for more blocks…</td></tr>';
+  } catch (e) {
+    $('hashrate-note').textContent = 'Hashrate unavailable — retrying';
+  }
+}
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

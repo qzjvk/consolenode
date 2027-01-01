@@ -13,6 +13,7 @@ Environment=SITES_HOST=127.0.0.1
 Environment=SITES_PORT=3335
 Environment=MINER_ROOT=/home/ff/consoleminer/web
 Environment=DOCS_ROOT=/home/ff/consolenode/docs-site
+Environment=HASH_ROOT=/home/ff/consolenode/hash-site
 NoNewPrivileges=true
 PrivateTmp=true
 

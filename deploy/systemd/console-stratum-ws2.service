@@ -1,0 +1,23 @@
+[Unit]
+Description=CONSOLE Stratum WebSocket bridge for second test node (console2.qzjvk.link)
+After=network-online.target consolenode2.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ff/consolenode
+ExecStart=/usr/bin/python3 /home/ff/consolenode/deploy/stratum-ws-bridge.py
+Restart=always
+RestartSec=3
+Environment=STRATUM_WS_HOST=127.0.0.1
+Environment=STRATUM_WS_PORT=3336
+Environment=STRATUM_UPSTREAM_HOST=127.0.0.1
+Environment=STRATUM_UPSTREAM_PORT=3337
+Environment=STRATUM_WS_PUBLIC_ENDPOINT=wss://console2.qzjvk.link
+Environment=CONSOLE_RPC_HOST=127.0.0.1
+Environment=CONSOLE_RPC_PORT=18083
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

@@ -131,6 +131,8 @@ The Stratum listener multiplexes non-blocking connections in one event loop (up 
 
 See `deploy/systemd/consolenode.service`, `deploy/systemd/console-stratum-ws.service`, `deploy/consolenode.env` and `deploy/stratum-ws-bridge.py`. The production host runs consolenode and the WebSocket bridge as user systemd services; Cloudflare Tunnel maps `console.qzjvk.link` to `http://localhost:3334` (bridge) and the node stays on `127.0.0.1:18081` / `127.0.0.1:3333`. Bind raw Stratum to `0.0.0.0` only behind a firewall; the HTTP API has no authentication in this release—keep `--bind 127.0.0.1` and put a reverse proxy with auth in front if exposing it.
 
+A second node can be run for peer-sync testing with `deploy/systemd/consolenode2.service` + `deploy/consolenode2.env` (RPC `18083`, Stratum `3337`, `CONSOLE_PEERS=http://127.0.0.1:18081`) and its own bridge `deploy/systemd/console-stratum-ws2.service` (`3336`, mapped to `console2.qzjvk.link`). Point the primary node's `CONSOLE_PEERS` at `http://127.0.0.1:18083` so both nodes poll each other and converge bidirectionally; the bridge also exposes read-only `/p2p/status` and `/p2p/block/<height>` on both hostnames for remote peer sync.
+
 ## Layout
 
 ```text

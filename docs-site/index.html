@@ -184,7 +184,7 @@ cargo build --release
 <li><code>.link &lt;console1... address&gt;</code> — links your wallet address to your Discord account; the response is sent privately via DM (or ephemeral <code>/link</code>).</li>
 <li><code>.unlink</code> — removes your linked wallet privately via DM.</li>
 <li><code>.lb</code> — one unified leaderboard combining each holder's Discord balance + linked wallet balance, with wealth distribution numbers for the top 1%, 10% and 50% of holders plus an inflation-adjusted line chart showing every holder's share of total Discord supply over time.</li>
-<li><code>.bal</code> — shows your Discord balance, rank, streak and a balance-history chart reconstructed from your transaction ledger. Also <code>/bal</code>.</li>
+<li><code>.bal</code> — shows your Discord balance, rank, streak and a balance-history chart reconstructed from your transaction ledger, adjusted to remove the 5x economy inflation (shown in 1x-equivalent units). Also <code>/bal</code>.</li>
 </ul>
 <p>Each bridge deposit is credited once per (txid, user). The scanner credits only outputs paying that user's personal bridge address, never liquidity-wallet change. Mining bridge rewards directly to the personal address from the browser miner or <code>consoleminer</code> is supported. The bridge wallet seed is stored only in the host's gitignored environment file, never in any repository.</p>
 <p>Discord economy balances and the bridge are stored in SQLite on the bot's persistent volume. On-chain transactions are transparent UTXO transactions on the CONSOLE chain.</p>

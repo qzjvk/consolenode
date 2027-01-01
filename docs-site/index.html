@@ -41,7 +41,7 @@
 <li><a href="https://github.com/qzjvk/consolenode">https://github.com/qzjvk/consolenode</a> — full node, UTXO ledger, RandomX verification, Stratum pool, HTTP JSON RPC and P2P sync, written in Blood. This repository also contains the WebSocket bridge and website server used in production.</li>
 <li><a href="https://github.com/qzjvk/consoleminer">https://github.com/qzjvk/consoleminer</a> — XMRig-style RandomX CPU miner written in Blood, with plain TCP and secure WebSocket (<code>wss://</code>) pool support. The <code>web/</code> directory contains the browser miner and vendored RandomX.js bundle.</li>
 <li><a href="https://github.com/qzjvk/consolewallet">https://github.com/qzjvk/consolewallet</a> — native desktop wallet written in Rust with the Rune and anomaly-rune-ui interface. Keys stay local and transactions are signed locally.</li>
-<li><a href="https://github.com/qzjvk/discordbot">https://github.com/qzjvk/discordbot</a> — the Discord bot, including the CONSOLE economy, on-chain bridge, mining address helper and wallet linking.</li>
+<li><a href="https://github.com/qzjvk/discordbot">https://github.com/qzjvk/discordbot</a> — the Discord bot, including the CONSOLE economy, bridge, mining address helper and wallet linking.</li>
 </ul>
 </section>
 
@@ -100,7 +100,7 @@ blood build --release main.blood -o bin/consolenode
 
 <section id="mining">
 <h2>Mining CONSOLE</h2>
-<p>Block rewards are paid to the address used to log in to the Stratum pool. Use your own <code>console1...</code> address to receive spendable on-chain CONSOLE, or use a personal bridge address from the Discord <code>.mine</code> command to automatically convert mined rewards into your Discord CONSOLE balance.</p>
+<p>Block rewards are paid to the address used to log in to the Stratum pool. Use your own <code>console1...</code> address to receive spendable CONSOLE, or use a personal bridge address from the Discord <code>.mine</code> command to automatically credit mined rewards to your Discord balance.</p>
 <h3>Browser mining — <a href="https://miner.qzjvk.link">miner.qzjvk.link</a></h3>
 <p>Open <a href="https://miner.qzjvk.link">https://miner.qzjvk.link</a>, paste your <code>console1...</code> address, and press <strong>Start mining</strong>. The page runs a WebAssembly RandomX worker in your browser and connects directly to <code>wss://console.qzjvk.link/stratum</code>. No installation or extension is required. Each tab uses about 256 MB of memory in light mode.</p>
 <p>The browser miner uses the vendored <a href="https://github.com/l1mey112/randomx.js">RandomX.js</a> WebAssembly implementation (BSD-3-Clause). The bundle is about 88 KB; the RandomX cache is allocated at runtime. Browser mining hashes at a few dozen H/s per tab on desktop CPUs, so it is slower than the native miner.</p>
@@ -157,20 +157,20 @@ cargo build --release
 <li>Fees: flat 0.001 CONSOLE per transaction (minimum relay fee 0.0001).</li>
 <li>HTTPS and HTTP RPC are supported. The window has no sidebar and uses a clean single-column layout.</li>
 </ul>
-<p>To link a wallet to your Discord name on the leaderboard, copy your <code>console1...</code> address and run <code>.link &lt;address&gt;</code> in Discord on the server with the bot. The link shows your on-chain wallet balance under <code>.lb</code>. Use <code>.unlink</code> to remove it.</p>
+<p>To link a wallet to your Discord name on the leaderboard, copy your <code>console1...</code> address and run <code>.link &lt;address&gt;</code> in Discord on the server with the bot. The link shows your wallet balance under <code>.lb</code>. Use <code>.unlink</code> to remove it.</p>
 </section>
 
 <section id="discord">
 <h2>Discord integration</h2>
-<p>The Discord bot has a real CONSOLE economy and a two-way bridge between Discord balances and on-chain CONSOLE. The bridge rate is <strong>10 Discord CONSOLE = 1 on-chain CONSOLE</strong> by default.</p>
+<p>The Discord bot has a CONSOLE economy and a two-way bridge. The bridge is <strong>1:1</strong> — all CONSOLE are the same asset, with no separate conversion rate.</p>
 <ul>
-<li><code>.mine</code> — shows your personal on-chain deposit/mining address, the public pool command, the browser miner link and repository links. Mined rewards or wallet transfers to that address credit your Discord CONSOLE automatically after 1 confirmation, or immediately with <code>.deposit &lt;txid&gt;</code>.</li>
+<li><code>.mine</code> — shows your personal deposit/mining address, the public pool command, the browser miner link and repository links. Mined rewards or wallet transfers to that address credit your CONSOLE automatically after 1 confirmation, or immediately with <code>.deposit &lt;txid&gt;</code>.</li>
 <li><code>.bridge</code> — shows your deposit/mining address, node height, liquidity and bridge details.</li>
-<li><code>.swap &lt;amount|all&gt; &lt;console1... address&gt;</code> — converts Discord CONSOLE into on-chain CONSOLE sent to your own wallet address.</li>
+<li><code>.swap &lt;amount|all&gt; &lt;console1... address&gt;</code> — sends CONSOLE to your own wallet address 1:1.</li>
 <li><code>.deposit &lt;txid&gt;</code> — credits a confirmed transfer that paid your personal bridge address.</li>
-<li><code>.link &lt;console1... address&gt;</code> — links your on-chain wallet address to your Discord account so it appears on <code>.lb</code>.</li>
+<li><code>.link &lt;console1... address&gt;</code> — links your wallet address to your Discord account so it appears on <code>.lb</code>.</li>
 <li><code>.unlink</code> — removes your linked wallet.</li>
-<li><code>.lb</code> — leaderboard showing Discord balances and linked on-chain wallets with live on-chain balances.</li>
+<li><code>.lb</code> — leaderboard showing CONSOLE balances and linked wallets with live wallet balances.</li>
 </ul>
 <p>Each bridge deposit is credited once per (txid, user). The scanner credits only outputs paying that user's personal bridge address, never liquidity-wallet change. Mining bridge rewards directly to the personal address from the browser miner or <code>consoleminer</code> is supported. The bridge wallet seed is stored only in the host's gitignored environment file, never in any repository.</p>
 <p>Discord economy balances and the bridge are stored in SQLite on the bot's persistent volume. On-chain transactions are transparent UTXO transactions on the CONSOLE chain.</p>
@@ -199,7 +199,7 @@ cargo build --release
 <section id="security">
 <h2>Security notes</h2>
 <ul>
-<li>CONSOLE transactions are transparent: amounts and addresses are public on-chain. Ed25519 keys control funds; guard your seed file.</li>
+<li>CONSOLE transactions are transparent: amounts and addresses are public on the blockchain. Ed25519 keys control funds; guard your seed file.</li>
 <li>The public node RPC is unauthenticated and rate-limited only by the bridge and node limits. It is intended for wallets and monitoring; run your own node or override the RPC URL in consolewallet if you need trustless verification.</li>
 <li>The browser miner takes about 256 MB of memory per tab and runs only while the tab is open; share acceptance depends on the network difficulty and your CPU.</li>
 <li>The RandomX.js WebAssembly bundle is early open-source software; it is vendored with its BSD-3-Clause license and was verified against the CONSOLE RandomX reference vector.</li>

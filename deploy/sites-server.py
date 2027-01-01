@@ -235,7 +235,7 @@ def network_hashrate_page_stats() -> dict:
     # 10-block MLE is the best balance of variance and responsiveness for
     # current solo-mining block rates; shorter windows are noisy, longer ones
     # lag hashrate changes.
-    head = windows.get("10") or windows.get("5") or windows.get("20") or windows.get("30") or windows.get("60")
+    head = windows.get("5") or windows.get("10") or windows.get("20") or windows.get("30") or windows.get("60")
     clients = None
     try:
         with urllib.request.urlopen(BRIDGE_URL + "/", timeout=2) as resp:
@@ -395,7 +395,7 @@ def render_hash_html(d: dict) -> str:
 
 <section>
 <h2>About</h2>
-<p>The headline estimate uses the most recent 10 completed blocks: hashrate = sum of (2^64 / target) divided by elapsed block time, with the latest block timed from the live tip monitor. Shorter and longer windows are shown below; block arrival variance is high with solo mining, and difficulty retargets every 60 blocks. Machine-readable fixed-window JSON: <a href="/api/network"><code>/api/network</code></a>.</p>
+<p>The headline estimate uses the most recent 5 completed blocks so hashrate changes show up quickly: hashrate = sum of (2^64 / target) divided by elapsed block time, with the latest block timed from the live tip monitor. Longer windows are shown below to smooth solo-mining variance; difficulty retargets every 60 blocks. Machine-readable fixed-window JSON: <a href="/api/network"><code>/api/network</code></a>.</p>
 </section>
 </main>
 <footer>

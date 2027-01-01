@@ -189,24 +189,27 @@ cargo build --release
 <li>Fees: flat 0.001 CONSOLE per transaction (minimum relay fee 0.0001).</li>
 <li>HTTPS and HTTP RPC are supported. The window keeps the standard Rune desktop close button, has no sidebar, and uses a clean single-column layout.</li>
 </ul>
-<p>To link a wallet to your Discord name on the leaderboard, copy your <code>console1...</code> address and run <code>.link &lt;address&gt;</code> in Discord on the server with the bot. The link shows your wallet balance under <code>.lb</code>. Use <code>.unlink</code> to remove it.</p>
+<p>Discord users get their own on-chain wallet; run <code>.mine</code> in Discord to receive its address and private key privately so it can be imported here. To link an external wallet to your Discord name on the leaderboard, copy its <code>console1...</code> address and run <code>.link &lt;address&gt;</code> (only the address is needed). Use <code>.unlink</code> to remove it.</p>
 </section>
 
 <section id="discord">
 <h2>Discord integration</h2>
-<p>The Discord bot has a CONSOLE economy and a two-way bridge. The bridge is <strong>1:1</strong> — all CONSOLE are the same asset, with no separate conversion rate.</p>
+<p>The Discord bot has a fully on-chain CONSOLE economy. Every Discord user has their own on-chain <code>console1…</code> wallet; all balances, rewards, transfers and games are real CONSOLE UTXO transactions (fees are 0.001 CONSOLE per transaction). External wallets can be linked with only their address.</p>
 <ul>
-<li><code>.mine</code> — sends your personal deposit/mining address, the public pool command, the browser miner link and repository links privately via DM (or ephemeral <code>/mine</code>). Mined rewards or wallet transfers to that address credit your CONSOLE automatically after 1 confirmation, or immediately with <code>.deposit &lt;txid&gt;</code>.</li>
-<li><code>.bridge</code> — shows your deposit/mining address, node height, liquidity and bridge details.</li>
-<li><code>.swap &lt;amount|all&gt; &lt;console1... address&gt;</code> — sends CONSOLE to your own wallet address 1:1.</li>
-<li><code>.deposit &lt;txid&gt;</code> — credits a confirmed transfer that paid your personal bridge address.</li>
-<li><code>.link &lt;console1... address&gt;</code> — links your wallet address to your Discord account; the response is sent privately via DM (or ephemeral <code>/link</code>).</li>
-<li><code>.unlink</code> — removes your linked wallet privately via DM.</li>
-<li><code>.lb</code> — one unified leaderboard combining each holder's Discord balance + linked wallet balance, with wealth distribution numbers for the top 1%, 10% and 50% of holders plus an inflation-adjusted line chart showing every holder's share of total Discord supply over time.</li>
-<li><code>.bal</code> — shows your Discord balance, rank, streak and a balance-history chart reconstructed from your transaction ledger. Also <code>/bal</code>.</li>
+<li><code>.mine</code> — creates/returns your Discord wallet, DMs your <strong>private key</strong> (also ephemeral <code>/mine</code>), your mining address, the public pool command, the browser miner link and repository links. Mining rewards and wallet transfers land directly in your on-chain wallet — no bridge credit step.</li>
+<li><code>.bridge</code> — shows your Discord wallet address, node height and bank liquidity.</li>
+<li><code>.swap &lt;amount|all&gt; &lt;console1... address&gt;</code> — sends CONSOLE from your Discord wallet to any wallet address on chain, 1:1.</li>
+<li><code>.pay @user &lt;amount&gt;</code> — wallet-to-wallet on-chain transfer to another Discord user.</li>
+<li><code>.work</code>, <code>.beg</code>, <code>.daily</code>, <code>.weekly</code>, <code>.rewards</code> — on-chain payouts from the bank wallet (with cooldowns/streaks).</li>
+<li><code>.roulette</code> / <code>.gamble roulette</code> — on-chain roulette; the bet transfers to the bank wallet and any winning payout is sent back on chain.</li>
+<li><code>.rob @user [amount|%]</code> — on-chain heist transfer on success (or fine on failure).</li>
+<li><code>.deposit &lt;txid&gt;</code> — verifies a confirmed transfer that paid your Discord wallet address.</li>
+<li><code>.link &lt;console1... address&gt;</code> — links an external wallet using only its address; response is private via DM/ephemeral.</li>
+<li><code>.unlink</code> — removes your linked external wallet privately via DM.</li>
+<li><code>.lb</code> — unified leaderboard combining each Discord wallet’s on-chain balance + linked external wallet balance, with wealth distribution numbers for the top 1%, 10% and 50% of holders plus a wealth-over-time chart.</li>
+<li><code>.bal</code> — live on-chain wallet balance, rank, streak, pending outputs, linked wallet and balance-history chart. Also <code>/bal</code>.</li>
 </ul>
-<p>Each bridge deposit is credited once per (txid, user). The scanner credits only outputs paying that user's personal bridge address, never liquidity-wallet change. Mining bridge rewards directly to the personal address from the browser miner or <code>consoleminer</code> is supported. The bridge wallet seed is stored only in the host's gitignored environment file, never in any repository.</p>
-<p>Discord economy balances and the bridge are stored in SQLite on the bot's persistent volume. On-chain transactions are transparent UTXO transactions on the CONSOLE chain.</p>
+<p>Wallet seeds are encrypted at rest with a key derived from the host's bank/treasury seed in the gitignored environment file; <code>.mine</code> only sends a user's own key privately. SQLite on the Docker volume stores cooldowns, activity counters, wallet metadata/link info and a history mirror, not spendable balances.</p>
 </section>
 
 <section id="api">

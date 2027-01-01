@@ -7,6 +7,12 @@ pub const COIN: u64 = 100_000_000u64
 pub const INITIAL_SUBSIDY: u64 = 50u64 * COIN
 pub const TAIL_SUBSIDY: u64 = 60_000_000u64
 pub const HALVING_INTERVAL: u64 = 500_000u64
+// Consensus-critical launch subsidy boost. Standard emission applies before
+// SUBSIDY_BOOST_START and from SUBSIDY_BOOST_END onward. When swaps launch,
+// lower SUBSIDY_BOOST_END to the restoration activation height.
+pub const SUBSIDY_BOOST: u64 = 2500u64 * COIN
+pub const SUBSIDY_BOOST_START: u64 = 621u64
+pub const SUBSIDY_BOOST_END: u64 = 5_000_000u64
 pub const COINBASE_MATURITY: u64 = 10u64
 pub const MIN_FEE: u64 = 10_000u64
 pub const TARGET_BLOCK_TIME: u64 = 120u64
@@ -164,12 +170,18 @@ pub fn address_from_seed(seed: [u8; 32]) -> str {
     address_from_pubkey(pubkey_hex(seed))
 }
 
-pub fn block_subsidy(height: u64) -> u64 {
+pub fn base_block_subsidy(height: u64) -> u64 {
     if height == 0u64 { return 0u64 }
     let halvings: u64 = height / HALVING_INTERVAL
     if halvings >= 10u64 { return TAIL_SUBSIDY }
     let shifted: u64 = INITIAL_SUBSIDY >> halvings.to_u32()
     if shifted < TAIL_SUBSIDY { TAIL_SUBSIDY } else { shifted }
+}
+
+pub fn block_subsidy(height: u64) -> u64 {
+    if height == 0u64 { return 0u64 }
+    if height >= SUBSIDY_BOOST_START && height < SUBSIDY_BOOST_END { return SUBSIDY_BOOST }
+    base_block_subsidy(height)
 }
 
 pub fn sign_hex(seed: [u8; 32], message: str) -> str {

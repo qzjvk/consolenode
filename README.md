@@ -15,7 +15,7 @@ CONSOLE is a proof-of-work cryptocurrency secured by **RandomX**. This repositor
 | Block target | 120 seconds |
 | Difficulty retarget | every 60 blocks, clamped 0.25×–4× |
 | Initial target | `0x00FF_FFFF_FFFF_FFFF` (adjustable in `spec.blood` for private chains) |
-| Block subsidy | 50 CONSOLE, halving every 500,000 blocks, tail 0.6 CONSOLE |
+| Block subsidy | 50 CONSOLE base (halving every 500,000 blocks, tail 0.6 CONSOLE); temporary launch boost of 2,500 CONSOLE from height 621 until `SUBSIDY_BOOST_END` |
 | Coinbase maturity | 10 blocks |
 | Minimum relay fee | 0.0001 CONSOLE |
 | Addresses | `console1` + 64-hex Ed25519 public key + 8-hex checksum (80 chars) |

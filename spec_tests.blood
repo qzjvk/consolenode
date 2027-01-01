@@ -39,10 +39,16 @@ test "tx canonical id and sighash" {
 }
 
 test "emission schedule" {
+    assert base_block_subsidy(0u64) == 0u64
+    assert base_block_subsidy(1u64) == 50u64 * COIN
+    assert base_block_subsidy(HALVING_INTERVAL) == 25u64 * COIN
+    assert base_block_subsidy(HALVING_INTERVAL * 20u64) == TAIL_SUBSIDY
     assert block_subsidy(0u64) == 0u64
     assert block_subsidy(1u64) == 50u64 * COIN
-    assert block_subsidy(HALVING_INTERVAL) == 25u64 * COIN
-    assert block_subsidy(HALVING_INTERVAL * 20u64) == TAIL_SUBSIDY
+    assert block_subsidy(SUBSIDY_BOOST_START - 1u64) == 50u64 * COIN
+    assert block_subsidy(SUBSIDY_BOOST_START) == SUBSIDY_BOOST
+    assert block_subsidy(SUBSIDY_BOOST_END - 1u64) == SUBSIDY_BOOST
+    assert block_subsidy(SUBSIDY_BOOST_END) == base_block_subsidy(SUBSIDY_BOOST_END)
 }
 
 test "swap addresses encode and reject tampering" {

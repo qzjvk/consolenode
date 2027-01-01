@@ -65,6 +65,10 @@ pub fn sync_peer(mut state: std.sync.Shared<std.sync.Mutex<consolenode.node.Node
     if status.height == local_height && status.tip_hash == std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> str { ns.chain.tip_hash.clone() }) {
         return .Ok(0u64)
     }
+    // Never roll back to a peer that is behind or merely equal-height with a different tip.
+    if status.height <= local_height {
+        return .Ok(0u64)
+    }
     // find highest common block (fork point)
     let comp_height: u64 = if local_height < status.height { local_height } else { status.height }
     let fork: u64 = 0u64

@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CONSOLE Documentation</title>
+</head>
+<body>
+<header>
+<h1>CONSOLE Documentation</h1>
+<p>CONSOLE is a real proof-of-work cryptocurrency secured by RandomX. This page explains the chain, the node, the miners, the wallet, the Discord integration, and every public website and repository.</p>
+<hr>
+</header>
+
+<main>
+<nav aria-label="Contents">
+<h2>Contents</h2>
+<ul>
+<li><a href="#websites">Websites and repositories</a></li>
+<li><a href="#chain">How the chain works</a></li>
+<li><a href="#node">Node and RPC</a></li>
+<li><a href="#mining">Mining CONSOLE</a></li>
+<li><a href="#browser">Browser mining</a></li>
+<li><a href="#wallet">Wallet</a></li>
+<li><a href="#discord">Discord integration</a></li>
+<li><a href="#api">Public API</a></li>
+<li><a href="#security">Security notes</a></li>
+</ul>
+</nav>
+
+<section id="websites">
+<h2>Websites and repositories</h2>
+<h3>Websites</h3>
+<ul>
+<li><a href="https://console.qzjvk.link">https://console.qzjvk.link</a> — public CONSOLE node RPC and WebSocket Stratum pool.</li>
+<li><a href="https://miner.qzjvk.link">https://miner.qzjvk.link</a> — mine CONSOLE directly in your browser with WebAssembly RandomX.</li>
+<li><a href="https://docs.qzjvk.link">https://docs.qzjvk.link</a> — this documentation page.</li>
+</ul>
+<h3>Repositories</h3>
+<ul>
+<li><a href="https://github.com/qzjvk/consolenode">https://github.com/qzjvk/consolenode</a> — full node, UTXO ledger, RandomX verification, Stratum pool, HTTP JSON RPC and P2P sync, written in Blood. This repository also contains the WebSocket bridge and website server used in production.</li>
+<li><a href="https://github.com/qzjvk/consoleminer">https://github.com/qzjvk/consoleminer</a> — XMRig-style RandomX CPU miner written in Blood, with plain TCP and secure WebSocket (<code>wss://</code>) pool support. The <code>web/</code> directory contains the browser miner and vendored RandomX.js bundle.</li>
+<li><a href="https://github.com/qzjvk/consolewallet">https://github.com/qzjvk/consolewallet</a> — native desktop wallet written in Rust with the Rune and anomaly-rune-ui interface. Keys stay local and transactions are signed locally.</li>
+<li><a href="https://github.com/qzjvk/discordbot">https://github.com/qzjvk/discordbot</a> — the Discord bot, including the CONSOLE economy, on-chain bridge, mining address helper and wallet linking.</li>
+</ul>
+</section>
+
+<section id="chain">
+<h2>How the chain works</h2>
+<p>CONSOLE is a transparent UTXO blockchain using Ed25519 signatures and RandomX proof of work.</p>
+<table>
+<tbody>
+<tr><th>Parameter</th><th>Value</th></tr>
+<tr><td>Ticker</td><td>CONSOLE (8 decimals, 1 CONSOLE = 100,000,000 atomic units)</td></tr>
+<tr><td>Proof of work</td><td>RandomX (light verification and full mining supported)</td></tr>
+<tr><td>Target block time</td><td>120 seconds</td></tr>
+<tr><td>Difficulty retarget</td><td>Every 60 blocks, clamped to 0.25x–4x</td></tr>
+<tr><td>Initial target</td><td><code>0x00FFFFFFFFFFFFFF</code></td></tr>
+<tr><td>Block subsidy</td><td>50 CONSOLE, halving every 500,000 blocks, tail emission 0.6 CONSOLE</td></tr>
+<tr><td>Coinbase maturity</td><td>10 blocks</td></tr>
+<tr><td>Minimum relay fee</td><td>0.0001 CONSOLE (wallet uses a flat 0.001 CONSOLE fee)</td></tr>
+<tr><td>Address format</td><td><code>console1</code> + 64 lowercase hex characters of the Ed25519 public key + 8 hex checksum characters (80 characters total)</td></tr>
+<tr><td>Signature</td><td>Ed25519 over <code>sha256("CONSOLE-TXSIG-v1\n" + canonical transaction body)</code></td></tr>
+<tr><td>Transaction ID</td><td><code>sha256("CONSOLE-TX-v1\n" + canonical transaction body)</code></td></tr>
+<tr><td>RandomX seed</td><td>Epoch seed is the block hash at <code>((height - 1) / 2048) * 2048</code></td></tr>
+<tr><td>Nonce position</td><td>Bytes 39..43 of the 91-byte block header blob (4-byte little-endian)</td></tr>
+<tr><td>Amounts</td><td>Integer atomic units; 0.00000001 CONSOLE is the smallest unit</td></tr>
+</tbody>
+</table>
+<p>A block contains a coinbase reward paid to the miner's address plus zero or more signed transactions. Outputs are tracked as unspent transaction outputs (UTXOs). A transaction spends previous outputs, pays the new outputs and burns the difference as a fee. Double spends, immature coinbase spends, invalid signatures, below-minimum fees and duplicate inputs are rejected.</p>
+<p>The node stores <code>chain.json</code> and <code>blocks/&lt;height&gt;.json</code> atomically. It validates the entire chain from genesis and can resynchronize from peers by longest-chain pull with reorg rollback.</p>
+</section>
+
+<section id="node">
+<h2>Node and RPC</h2>
+<p><code>consolenode</code> is the full node. It runs:</p>
+<ul>
+<li>HTTP JSON RPC and P2P endpoints on port 18081 (loopback by default).</li>
+<li>A built-in Stratum pool on port 3333 (loopback by default), multiplexed for up to 128 concurrent miners.</li>
+<li>Peer sync against configured <code>--peer</code> URLs.</li>
+</ul>
+<p>The public production node is reachable at <a href="https://console.qzjvk.link">https://console.qzjvk.link</a>. Its HTTP header-enforced security includes loopback binding on the host, with Cloudflare Tunnel publishing the wallet RPC, Stratum WebSocket bridge and site router at the <code>console.qzjvk.link</code> hostname.</p>
+<h3>Run your own node</h3>
+<pre><code>git clone https://github.com/qzjvk/consolenode
+cd consolenode
+export PATH="$HOME/.blood/bin:$PATH"
+blood test
+blood build --release main.blood -o bin/consolenode
+./bin/consolenode init --data /var/lib/consolenode
+./bin/consolenode run --data /var/lib/consolenode --port 18081 --stratum-port 3333</code></pre>
+<p>Useful environment variables and flags: <code>CONSOLE_DATA</code>, <code>CONSOLE_PORT</code>, <code>CONSOLE_BIND</code>, <code>CONSOLE_STRATUM_PORT</code>, <code>CONSOLE_STRATUM_BIND</code>, <code>CONSOLE_PEERS</code> and <code>CONSOLE_POLL_MS</code>. Set <code>CONSOLE_BIND=127.0.0.1</code> and <code>CONSOLE_STRATUM_BIND=127.0.0.1</code> when exposing access through the WebSocket bridge instead of binding raw ports publicly.</p>
+<h3>Production services on this host</h3>
+<ul>
+<li><code>consolenode.service</code> — the node on <code>127.0.0.1:18081</code> and Stratum on <code>127.0.0.1:3333</code>.</li>
+<li><code>console-stratum-ws.service</code> — WebSocket-to-Stratum bridge on <code>127.0.0.1:3334</code>.</li>
+<li><code>console-sites.service</code> — static sites server on <code>127.0.0.1:3335</code> serving <code>miner.qzjvk.link</code> and <code>docs.qzjvk.link</code>.</li>
+<li>Cloudflare Tunnel maps <code>console.qzjvk.link</code> to the bridge/node proxy, and <code>miner.qzjvk.link</code> and <code>docs.qzjvk.link</code> to the static sites server.</li>
+</ul>
+</section>
+
+<section id="mining">
+<h2>Mining CONSOLE</h2>
+<p>Block rewards are paid to the address used to log in to the Stratum pool. Use your own <code>console1...</code> address to receive spendable on-chain CONSOLE, or use a personal bridge address from the Discord <code>.mine</code> command to automatically convert mined rewards into your Discord CONSOLE balance.</p>
+<h3>Browser mining — <a href="https://miner.qzjvk.link">miner.qzjvk.link</a></h3>
+<p>Open <a href="https://miner.qzjvk.link">https://miner.qzjvk.link</a>, paste your <code>console1...</code> address, and press <strong>Start mining</strong>. The page runs a WebAssembly RandomX worker in your browser and connects directly to <code>wss://console.qzjvk.link/stratum</code>. No installation or extension is required. Each tab uses about 256 MB of memory in light mode.</p>
+<p>The browser miner uses the vendored <a href="https://github.com/l1mey112/randomx.js">RandomX.js</a> WebAssembly implementation (BSD-3-Clause). The bundle is about 88 KB; the RandomX cache is allocated at runtime. Browser mining hashes at a few dozen H/s per tab on desktop CPUs, so it is slower than the native miner.</p>
+<h3>Native miner — <a href="https://github.com/qzjvk/consoleminer">consoleminer</a></h3>
+<p>Build with Blood 0.0.29 and run against the public WebSocket pool:</p>
+<pre><code>git clone https://github.com/qzjvk/consoleminer
+cd consoleminer
+export PATH="$HOME/.blood/bin:$PATH"
+blood pkg lock
+blood test
+blood build --release main.blood -o bin/consoleminer
+
+# remote mining through Cloudflare Tunnel (TLS + WebSocket)
+./bin/consoleminer -o wss://console.qzjvk.link -u console1&lt;YOUR_ADDRESS&gt; -t 4 --light
+
+# local node mining over plain TCP
+./bin/consoleminer -o 127.0.0.1:3333 -u console1&lt;YOUR_ADDRESS&gt; -t 8 --light --fast</code></pre>
+<p>The miner speaks JSON-RPC line protocol over TCP or WebSocket. Login includes the wallet address and optional rig ID. The pool sends jobs with a blob, job ID, seed hash, target, height and algorithm <code>rx/0</code>. The miner hashes the 91-byte header with RandomX (nonce at byte 39), checks the target with XMRig's rules, and submits accepted shares. Seed changes rebuild the RandomX cache/dataset automatically. The CLI also supports <code>--benchmark</code>, <code>--self-test</code> and JSON config files.</p>
+<h3>Stratum WebSocket endpoint</h3>
+<ul>
+<li>URL: <code>wss://console.qzjvk.link/stratum</code> (or simply <code>wss://console.qzjvk.link</code>; the miner appends <code>/stratum</code> when no path is given).</li>
+<li>Transport: TLS 1.3 terminated by Cloudflare, RFC 6455 WebSocket, one Stratum JSON line per message (or embedded newlines).</li>
+<li>Backend: <code>consolenode</code> built-in pool on <code>127.0.0.1:3333</code> via the local bridge on port 3334.</li>
+<li>Raw Stratum TCP on port 3333 is not exposed to the public internet.</li>
+</ul>
+</section>
+
+<section id="browser">
+<h2>Browser mining</h2>
+<p><a href="https://miner.qzjvk.link">https://miner.qzjvk.link</a> is a self-contained browser miner. It:</p>
+<ul>
+<li>Does not need a pool account or extension.</li>
+<li>Uses the pool at <code>wss://console.qzjvk.link/stratum</code>.</li>
+<li>Runs RandomX in a Web Worker so the page stays responsive.</li>
+<li>Shows hashrate, hashes, accepted/rejected shares, current job height and target.</li>
+<li>Shows live node height, supply, peers and mempool from the public RPC.</li>
+<li>Links to the node, miner and wallet repositories and to <a href="https://console.qzjvk.link">console.qzjvk.link</a> and <a href="https://docs.qzjvk.link">docs.qzjvk.link</a>.</li>
+</ul>
+<p>The worker is in <code>consoleminer/web/miner-worker.js</code>, the page controller in <code>consoleminer/web/miner.js</code>, and the vendored RandomX bundle in <code>consoleminer/web/randomx.mjs</code> with its license in <code>consoleminer/web/RANDOMX-JS-LICENSE</code>.</p>
+</section>
+
+<section id="wallet">
+<h2>Wallet</h2>
+<p><a href="https://github.com/qzjvk/consolewallet">consolewallet</a> is a native desktop wallet built with Rust, Rune and anomaly-rune-ui. It defaults to the public node at <code>https://console.qzjvk.link</code>; the RPC URL remains editable for local or custom nodes.</p>
+<pre><code>git clone https://github.com/qzjvk/consolewallet
+cd consolewallet
+cargo test
+cargo build --release
+./target/release/consolewallet</code></pre>
+<ul>
+<li>Seed: 64 hex characters (32-byte Ed25519 seed), stored at <code>~/.config/consolewallet/seed</code> with mode 0600. Override with <code>CONSOLE_WALLET_FILE</code>.</li>
+<li>Address: derived from the Ed25519 public key with the <code>console1</code> format above.</li>
+<li>Transactions: built, signed and checked locally; only signed transactions go to the node.</li>
+<li>Fees: flat 0.001 CONSOLE per transaction (minimum relay fee 0.0001).</li>
+<li>HTTPS and HTTP RPC are supported. The window has no sidebar and uses a clean single-column layout.</li>
+</ul>
+<p>To link a wallet to your Discord name on the leaderboard, copy your <code>console1...</code> address and run <code>.link &lt;address&gt;</code> in Discord on the server with the bot. The link shows your on-chain wallet balance under <code>.lb</code>. Use <code>.unlink</code> to remove it.</p>
+</section>
+
+<section id="discord">
+<h2>Discord integration</h2>
+<p>The Discord bot has a real CONSOLE economy and a two-way bridge between Discord balances and on-chain CONSOLE. The bridge rate is <strong>10 Discord CONSOLE = 1 on-chain CONSOLE</strong> by default.</p>
+<ul>
+<li><code>.mine</code> — shows your personal on-chain deposit/mining address, the public pool command, the browser miner link and repository links. Mined rewards or wallet transfers to that address credit your Discord CONSOLE automatically after 1 confirmation, or immediately with <code>.deposit &lt;txid&gt;</code>.</li>
+<li><code>.bridge</code> — shows your deposit/mining address, node height, liquidity and bridge details.</li>
+<li><code>.swap &lt;amount|all&gt; &lt;console1... address&gt;</code> — converts Discord CONSOLE into on-chain CONSOLE sent to your own wallet address.</li>
+<li><code>.deposit &lt;txid&gt;</code> — credits a confirmed transfer that paid your personal bridge address.</li>
+<li><code>.link &lt;console1... address&gt;</code> — links your on-chain wallet address to your Discord account so it appears on <code>.lb</code>.</li>
+<li><code>.unlink</code> — removes your linked wallet.</li>
+<li><code>.lb</code> — leaderboard showing Discord balances and linked on-chain wallets with live on-chain balances.</li>
+</ul>
+<p>Each bridge deposit is credited once per (txid, user). The scanner credits only outputs paying that user's personal bridge address, never liquidity-wallet change. Mining bridge rewards directly to the personal address from the browser miner or <code>consoleminer</code> is supported. The bridge wallet seed is stored only in the host's gitignored environment file, never in any repository.</p>
+<p>Discord economy balances and the bridge are stored in SQLite on the bot's persistent volume. On-chain transactions are transparent UTXO transactions on the CONSOLE chain.</p>
+</section>
+
+<section id="api">
+<h2>Public API</h2>
+<p>The public node RPC at <code>https://console.qzjvk.link</code> exposes the wallet-relevant endpoints. All amounts are integer atomic units (8 decimals). Errors return JSON <code>{"ok":false,"error":"..."}</code> with an HTTP 4xx status.</p>
+<table>
+<tbody>
+<tr><th>Method</th><th>Path</th><th>Purpose</th></tr>
+<tr><td>GET</td><td><code>/health</code>, <code>/v1/status</code></td><td>height, tip hash, genesis hash, target, total supply, mempool size, peers</td></tr>
+<tr><td>GET</td><td><code>/v1/balance/{address}</code></td><td>confirmed, spendable and pending atomic balance</td></tr>
+<tr><td>GET</td><td><code>/v1/utxos/{address}</code></td><td>unspent outputs for an address</td></tr>
+<tr><td>GET</td><td><code>/v1/block/{height}</code></td><td>full block JSON</td></tr>
+<tr><td>GET</td><td><code>/v1/tx/{txid}</code></td><td>transaction lookup in mempool or chain, with confirmations</td></tr>
+<tr><td>GET</td><td><code>/v1/mempool</code></td><td>pending transaction ids and transactions</td></tr>
+<tr><td>POST</td><td><code>/v1/tx</code></td><td>submit signed transaction JSON, returns <code>{"ok":true,"txid":"..."}</code></td></tr>
+<tr><td>GET</td><td><code>/</code></td><td>service info, pool endpoint, website and repository links</td></tr>
+<tr><td>GET</td><td><code>/stratum</code></td><td>WebSocket upgrade endpoint for the Stratum pool (port 80/443 via Cloudflare)</td></tr>
+</tbody>
+</table>
+<p>P2P endpoints <code>/p2p/*</code> and peer management <code>/v1/peers</code> are not exposed through the public bridge. Use <code>curl https://console.qzjvk.link/v1/status</code> to check the node.</p>
+</section>
+
+<section id="security">
+<h2>Security notes</h2>
+<ul>
+<li>CONSOLE transactions are transparent: amounts and addresses are public on-chain. Ed25519 keys control funds; guard your seed file.</li>
+<li>The public node RPC is unauthenticated and rate-limited only by the bridge and node limits. It is intended for wallets and monitoring; run your own node or override the RPC URL in consolewallet if you need trustless verification.</li>
+<li>The browser miner takes about 256 MB of memory per tab and runs only while the tab is open; share acceptance depends on the network difficulty and your CPU.</li>
+<li>The RandomX.js WebAssembly bundle is early open-source software; it is vendored with its BSD-3-Clause license and was verified against the CONSOLE RandomX reference vector.</li>
+<li>Blood 0.0.29 is pre-alpha; RandomX is linked as a trusted native dependency. No external security audit has been performed on the node, miner, wallet or bridge.</li>
+<li>Always verify the repository links above and keep backups of seeds and chain data.</li>
+</ul>
+</section>
+</main>
+
+<footer>
+<hr>
+<p>CONSOLE documentation — hosted at <a href="https://docs.qzjvk.link">docs.qzjvk.link</a>. Mine at <a href="https://miner.qzjvk.link">miner.qzjvk.link</a>. Public node at <a href="https://console.qzjvk.link">console.qzjvk.link</a>.</p>
+<p>Repositories: <a href="https://github.com/qzjvk/consolenode">consolenode</a> · <a href="https://github.com/qzjvk/consoleminer">consoleminer</a> · <a href="https://github.com/qzjvk/consolewallet">consolewallet</a> · <a href="https://github.com/qzjvk/discordbot">discordbot</a></p>
+</footer>
+</body>
+</html>

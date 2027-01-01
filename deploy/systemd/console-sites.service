@@ -1,0 +1,20 @@
+[Unit]
+Description=CONSOLE static sites server (miner.qzjvk.link, docs.qzjvk.link)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ff/consolenode
+ExecStart=/usr/bin/python3 /home/ff/consolenode/deploy/sites-server.py
+Restart=always
+RestartSec=3
+Environment=SITES_HOST=127.0.0.1
+Environment=SITES_PORT=3335
+Environment=MINER_ROOT=/home/ff/consoleminer/web
+Environment=DOCS_ROOT=/home/ff/consolenode/docs-site
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

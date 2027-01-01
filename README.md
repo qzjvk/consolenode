@@ -68,7 +68,11 @@ consoleminer -o wss://console.qzjvk.link -u console1<your-address> -t 4 --light
 curl -s https://console.qzjvk.link/health
 ```
 
-`deploy/stratum-ws-bridge.py` is a stdlib-only WebSocket-to-TCP bridge listening on loopback; `cloudflared` exposes it at `console.qzjvk.link` (ingress `http://localhost:3334`), with `console.qzjvk.link` a proxied CNAME to the tunnel. Run `deploy/systemd/console-stratum-ws.service` as a user unit alongside the node.
+`deploy/stratum-ws-bridge.py` is a stdlib-only bridge listening on loopback; `cloudflared` exposes it at `console.qzjvk.link` (ingress `http://localhost:3334`), with `console.qzjvk.link` a proxied CNAME to the tunnel. It proxies the public wallet RPC (`/health`, `/v1/*` except `/v1/peers`) to the local node and relays WebSocket upgrades to the Stratum pool. `deploy/sites-server.py` serves `miner.qzjvk.link` (browser miner from `consoleminer/web`) and `docs.qzjvk.link` (plain HTML documentation from `docs-site/`) on `127.0.0.1:3335`. Run `deploy/systemd/console-stratum-ws.service` and `deploy/systemd/console-sites.service` as user units alongside the node.
+
+- Browser miner: https://miner.qzjvk.link
+- Docs: https://docs.qzjvk.link
+- Public node RPC / Stratum WSS / service info: https://console.qzjvk.link
 
 Run a second node peering with the first:
 
@@ -139,7 +143,9 @@ p2p.blood         peer sync / reorg rollback loop
 main.blood        CLI (init/run/status/version/help)
 vendor/           vendored librandomx.a + randomx.h + RandomX BSD license
 deploy/systemd/   systemd units (node + Stratum WebSocket bridge) + env template
-deploy/stratum-ws-bridge.py  WebSocket-to-Stratum bridge for Cloudflare Tunnel
+deploy/stratum-ws-bridge.py  WebSocket-to-Stratum bridge + public RPC proxy for Cloudflare Tunnel
+deploy/sites-server.py  static site server for miner.qzjvk.link and docs.qzjvk.link
+docs-site/          plain HTML documentation served at docs.qzjvk.link
 *_tests.blood     spec, signing, UTXO, genesis, fee/maturity tests
 ```
 

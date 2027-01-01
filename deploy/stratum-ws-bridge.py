@@ -33,6 +33,19 @@ MAX_MESSAGE_BYTES = int(os.environ.get("STRATUM_WS_MAX_MESSAGE", str(4 << 20)))
 MAX_CLIENTS = int(os.environ.get("STRATUM_WS_MAX_CLIENTS", "256"))
 PING_INTERVAL = float(os.environ.get("STRATUM_WS_PING_INTERVAL", "20"))
 PUBLIC_ENDPOINT = os.environ.get("STRATUM_WS_PUBLIC_ENDPOINT", "wss://console.qzjvk.link")
+NODE_RPC_HOST = os.environ.get("CONSOLE_RPC_HOST", "127.0.0.1")
+NODE_RPC_PORT = int(os.environ.get("CONSOLE_RPC_PORT", "18081"))
+REPOS = {
+    "node": "https://github.com/qzjvk/consolenode",
+    "miner": "https://github.com/qzjvk/consoleminer",
+    "wallet": "https://github.com/qzjvk/consolewallet",
+    "bot": "https://github.com/qzjvk/discordbot",
+}
+SITES = {
+    "console": "https://console.qzjvk.link",
+    "miner": "https://miner.qzjvk.link",
+    "docs": "https://docs.qzjvk.link",
+}
 
 OP_CONT = 0x0
 OP_TEXT = 0x1
@@ -240,12 +253,89 @@ async def connect_upstream() -> tuple[asyncio.StreamReader, asyncio.StreamWriter
     )
 
 
-async def handle_http(req_line: str, headers: dict[str, str], reader: asyncio.StreamReader,
-                      writer: asyncio.StreamWriter) -> bool:
+async def proxy_rpc(method: str, path: str, headers: dict[str, str], body: bytes,
+                    writer: asyncio.StreamWriter) -> None:
+    """Forward a wallet whitelist RPC request to the local consolenode JSON-RPC server."""
+    path_only = path.split("?", 1)[0]
+    allowed = False
+    if method == "GET":
+        allowed = (
+            path_only in ("/health", "/v1/status", "/v1/mempool")
+            or path_only.startswith("/v1/balance/")
+            or path_only.startswith("/v1/utxos/")
+            or path_only.startswith("/v1/tx/")
+            or path_only.startswith("/v1/block/")
+        )
+    elif method == "POST":
+        allowed = path_only == "/v1/tx"
+    if not allowed:
+        await send_http(writer, 404, {"ok": False, "error": "not found"})
+        return
+    try:
+        up_reader, up_writer = await asyncio.wait_for(
+            asyncio.open_connection(NODE_RPC_HOST, NODE_RPC_PORT), timeout=5.0
+        )
+    except Exception as exc:  # noqa: BLE001
+        log(f"rpc upstream failed: {exc}")
+        await send_http(writer, 502, {"ok": False, "error": "node RPC unavailable"})
+        return
+    try:
+        ctype = headers.get("content-type", "application/json")
+        head = (
+            f"{method} {path} HTTP/1.1\r\n"
+            f"Host: {NODE_RPC_HOST}:{NODE_RPC_PORT}\r\n"
+            "Connection: close\r\n"
+            f"Content-Type: {ctype}\r\n"
+            f"Content-Length: {len(body)}\r\n\r\n"
+        ).encode("latin-1")
+        up_writer.write(head + body)
+        await up_writer.drain()
+        raw = await asyncio.wait_for(up_reader.read(), timeout=25.0)
+    except Exception as exc:  # noqa: BLE001
+        log(f"rpc proxy error: {exc}")
+        await send_http(writer, 502, {"ok": False, "error": "node RPC request failed"})
+        return
+    finally:
+        up_writer.close()
+        try:
+            await up_writer.wait_closed()
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        head_raw, resp_body = raw.split(b"\r\n\r\n", 1)
+        lines = head_raw.decode("latin-1").split("\r\n")
+        status_line = lines[0]
+        status_parts = status_line.split(" ", 2)
+        status = int(status_parts[1]) if len(status_parts) > 1 else 502
+        reason = status_parts[2] if len(status_parts) > 2 else "OK"
+        out_headers = {}
+        for line in lines[1:]:
+            if ":" in line:
+                k, v = line.split(":", 1)
+                out_headers[k.strip().lower()] = v.strip()
+        forward = ["content-type", "x-content-type-options", "referrer-policy",
+                   "x-frame-options", "cache-control"]
+        resp = [f"HTTP/1.1 {status} {reason}"]
+        for name in forward:
+            if name in out_headers:
+                resp.append(f"{name}: {out_headers[name]}")
+        resp.append(f"Content-Length: {len(resp_body)}")
+        resp.append("Access-Control-Allow-Origin: *")
+        resp.append("Connection: close")
+        writer.write(("\r\n".join(resp) + "\r\n\r\n").encode("latin-1") + resp_body)
+        await writer.drain()
+    except Exception as exc:  # noqa: BLE001
+        log(f"rpc response parse error: {exc}")
+        await send_http(writer, 502, {"ok": False, "error": "bad node RPC response"})
+
+
+async def handle_http(req_line: str, headers: dict[str, str], body: bytes,
+                      reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> bool:
     """Handle an HTTP request. Returns True if the connection was upgraded."""
     parts = req_line.split()
     method = parts[0] if parts else ""
     path = parts[1] if len(parts) > 1 else "/"
+    path_only = path.split("?", 1)[0]
     upgrade = headers.get("upgrade", "").lower() == "websocket"
     connection = headers.get("connection", "").lower()
 
@@ -288,22 +378,41 @@ async def handle_http(req_line: str, headers: dict[str, str], reader: asyncio.St
             log(f"miner disconnected (clients={client_count})")
         return True
 
-    if method == "GET" and path.split("?")[0] in ("/", "/health", "/status", "/stratum"):
-        body = {
+    if method in ("GET", "POST") and (
+        path_only == "/health"
+        or path_only.startswith("/v1/")
+    ) and path_only != "/v1/peers":
+        await proxy_rpc(method, path, headers, body, writer)
+        return False
+
+    if method == "GET" and path_only in ("/", "/bridge", "/status"):
+        body_obj = {
             "ok": True,
-            "service": "consolenode-stratum-ws",
-            "endpoint": PUBLIC_ENDPOINT,
-            "upstream": f"{UPSTREAM_HOST}:{UPSTREAM_PORT}",
+            "service": "console.qzjvk.link",
+            "stratum_ws": PUBLIC_ENDPOINT + "/stratum",
+            "node_rpc": "https://console.qzjvk.link",
+            "miner": SITES["miner"],
+            "docs": SITES["docs"],
+            "websites": SITES,
+            "repos": REPOS,
             "clients": client_count,
             "usage": "consoleminer -o wss://console.qzjvk.link -u console1... -t 4 --light",
         }
-        if path.split("?")[0] == "/stratum":
-            await send_http(writer, 426, {**body, "error": "WebSocket upgrade required"}, extra_headers={
-                "Upgrade": "websocket",
-                "Connection": "Upgrade",
-            })
-        else:
-            await send_http(writer, 200, body)
+        await send_http(writer, 200, body_obj)
+        return False
+
+    if method == "GET" and path_only == "/stratum":
+        body_obj = {
+            "ok": True,
+            "service": "consolenode-stratum-ws",
+            "endpoint": PUBLIC_ENDPOINT + "/stratum",
+            "clients": client_count,
+            "error": "WebSocket upgrade required",
+        }
+        await send_http(writer, 426, body_obj, extra_headers={
+            "Upgrade": "websocket",
+            "Connection": "Upgrade",
+        })
         return False
 
     await send_http(writer, 404, {"ok": False, "error": "not found"})
@@ -320,6 +429,7 @@ async def send_http(writer: asyncio.StreamWriter, status: int, body: dict,
         "Content-Type: application/json",
         f"Content-Length: {len(data)}",
         "Cache-Control: no-store",
+        "Access-Control-Allow-Origin: *",
         "Connection: close",
     ]
     for k, v in (extra_headers or {}).items():
@@ -350,9 +460,20 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
             if ":" in line:
                 k, v = line.split(":", 1)
                 headers[k.strip().lower()] = v.strip()
-        upgraded = await handle_http(req_line, headers, reader, writer)
+        body = b""
+        if "content-length" in headers:
+            try:
+                length = int(headers["content-length"])
+            except ValueError:
+                await send_http(writer, 400, {"ok": False, "error": "invalid content-length"})
+                return
+            if length < 0 or length > 1048576:
+                await send_http(writer, 413, {"ok": False, "error": "body too large"})
+                return
+            if length:
+                body = await asyncio.wait_for(reader.readexactly(length), timeout=10.0)
+        upgraded = await handle_http(req_line, headers, body, reader, writer)
         if upgraded:
-            # relay_ws owns the writer now; wait for peer close in handler? relay finishes.
             return
     except Exception as exc:  # noqa: BLE001
         if not isinstance(exc, (ConnectionError, BrokenPipeError, asyncio.CancelledError)):

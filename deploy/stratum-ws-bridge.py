@@ -265,6 +265,8 @@ async def proxy_rpc(method: str, path: str, headers: dict[str, str], body: bytes
             or path_only.startswith("/v1/utxos/")
             or path_only.startswith("/v1/tx/")
             or path_only.startswith("/v1/block/")
+            or path_only in ("/p2p/status",)
+            or path_only.startswith("/p2p/block/")
         )
     elif method == "POST":
         allowed = path_only == "/v1/tx"
@@ -381,6 +383,7 @@ async def handle_http(req_line: str, headers: dict[str, str], body: bytes,
     if method in ("GET", "POST") and (
         path_only == "/health"
         or path_only.startswith("/v1/")
+        or method == "GET" and (path_only == "/p2p/status" or path_only.startswith("/p2p/block/"))
     ) and path_only != "/v1/peers":
         await proxy_rpc(method, path, headers, body, writer)
         return False

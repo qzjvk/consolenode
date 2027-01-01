@@ -40,6 +40,8 @@ _hash_cache_lock = threading.Lock()
 _hash_cache = {"ts": 0.0, "data": None}
 _page_cache_lock = threading.Lock()
 _page_cache = {"ts": 0.0, "data": None}
+_tip_lock = threading.Lock()
+_tip_tracker = {"height": None, "observed": {}}
 
 MIME_EXTRA = {
     ".html": "text/html; charset=utf-8",
@@ -138,12 +140,35 @@ def network_hashrate_stats(window_sizes=(10, 20, 30, 60)) -> dict:
     return data
 
 
+def tip_monitor_loop() -> None:
+    """Track when new chain tips are first observed (wall-clock block times)."""
+    while True:
+        try:
+            status = _node_get("/v1/status")
+            h = int(status.get("height", 0))
+            now = time.time()
+            with _tip_lock:
+                prev = _tip_tracker["height"]
+                if prev is not None and h > prev:
+                    _tip_tracker["observed"][h] = now
+                    cutoff = h - 120
+                    for key in list(_tip_tracker["observed"].keys()):
+                        if key < cutoff:
+                            del _tip_tracker["observed"][key]
+                _tip_tracker["height"] = h
+        except Exception:
+            pass
+        time.sleep(1.0)
+
+
 def network_hashrate_page_stats() -> dict:
-    """Page-only stats with extra short windows + recency weighting.
+    """Page-only stats with extra short windows.
 
     The public /api/network payload is intentionally unchanged; this data is
-    computed separately for hash.qzjvk.link so the page can track hashrate
-    changes faster without touching API consumers.
+    computed separately for hash.qzjvk.link. Block timestamps on CONSOLE are
+    job-creation times (one block behind the actual find time), so the latest
+    block's duration is measured from the live tip monitor and earlier
+    intervals are paired with the target of the block they mined.
     """
     now = time.time()
     with _page_cache_lock:
@@ -166,38 +191,50 @@ def network_hashrate_page_stats() -> dict:
             "target": int(b.get("target", 1)),
         })
     blocks.sort(key=lambda x: x["height"])
+    # Completed intervals: interval between block timestamps t(h+1)-t(h)
+    # is the mining duration of block h; pair it with block h's target.
+    samples = []
+    for i in range(len(blocks) - 1):
+        b = blocks[i]
+        nxt = blocks[i + 1]
+        dt = nxt["timestamp"] - b["timestamp"]
+        if dt > 0:
+            samples.append({
+                "height": b["height"],
+                "work": (2.0 ** 64) / float(max(1, b["target"])),
+                "seconds": dt,
+                "completed": nxt["timestamp"],
+            })
+    with _tip_lock:
+        observed = dict(_tip_tracker["observed"])
+    if blocks and blocks[-1]["height"] in observed:
+        b = blocks[-1]
+        dt = observed[b["height"]] - b["timestamp"]
+        if dt > 0:
+            samples.append({
+                "height": b["height"],
+                "work": (2.0 ** 64) / float(max(1, b["target"])),
+                "seconds": dt,
+                "completed": observed[b["height"]],
+            })
     windows = {}
     for n in (5, 10, 20, 30, 60):
-        if len(blocks) < n + 1:
+        if len(samples) < n:
             continue
-        seg = blocks[-(n + 1):]
-        elapsed = seg[-1]["timestamp"] - seg[0]["timestamp"]
+        seg = samples[-n:]
+        elapsed = sum(float(x["seconds"]) for x in seg)
         if elapsed <= 0:
             continue
-        work = sum((2.0 ** 64) / float(max(1, b["target"])) for b in seg[1:])
+        work = sum(float(x["work"]) for x in seg)
         windows[str(n)] = {
             "blocks": n,
             "seconds": elapsed,
             "avg_block_time": elapsed / n,
             "hashrate": work / elapsed,
         }
-    # Exponentially decay past block intervals so a miner joining/leaving
-    # changes the displayed estimate within minutes instead of hours.
-    weighted_num = 0.0
-    weighted_den = 0.0
-    effective_blocks = 0.0
-    for i in range(1, len(blocks)):
-        cur = blocks[i]
-        prev = blocks[i - 1]
-        dt = cur["timestamp"] - prev["timestamp"]
-        if dt <= 0:
-            continue
-        age = max(0.0, now - cur["timestamp"])
-        weight = 0.5 ** (age / max(1.0, HASH_RECENT_HALF_LIFE))
-        weighted_num += ((2.0 ** 64) / float(max(1, cur["target"]))) * weight
-        weighted_den += dt * weight
-        effective_blocks += weight
-    weighted_rate = (weighted_num / weighted_den) if weighted_den > 0 else None
+    # 10-block MLE is the best balance of variance and responsiveness for
+    # current solo-mining block rates; shorter windows are noisy, longer ones
+    # lag hashrate changes.
     head = windows.get("10") or windows.get("5") or windows.get("20") or windows.get("30") or windows.get("60")
     clients = None
     try:
@@ -207,6 +244,12 @@ def network_hashrate_page_stats() -> dict:
         pass
     last_target = int(blocks[-1]["target"]) if blocks else int(status.get("target", 1))
     next_retarget = ((height // RETARGET_INTERVAL) + 1) * RETARGET_INTERVAL if height >= 0 else None
+    last_age = None
+    if blocks:
+        if blocks[-1]["height"] in observed:
+            last_age = max(0, int(now - observed[blocks[-1]["height"]]))
+        else:
+            last_age = max(0, int(now - blocks[-1]["timestamp"]))
     data = {
         "ok": True,
         "service": "hash.qzjvk.link",
@@ -219,17 +262,11 @@ def network_hashrate_page_stats() -> dict:
         "mempool": int(status.get("mempool", 0)),
         "peers": int(status.get("peers", 0)),
         "stratum_clients": clients,
-        "hashrate": weighted_rate if weighted_rate is not None else (head["hashrate"] if head else None),
-        "weighted": {
-            "hashrate": weighted_rate,
-            "half_life": HASH_RECENT_HALF_LIFE,
-            "blocks": len(blocks),
-            "effective_blocks": effective_blocks,
-        },
+        "hashrate": head["hashrate"] if head else None,
         "window": head,
         "windows": windows,
         "last_block_time": blocks[-1]["timestamp"] if blocks else None,
-        "last_block_age": (int(time.time()) - blocks[-1]["timestamp"]) if blocks else None,
+        "last_block_age": last_age,
         "target_block_time": BLOCK_TARGET_TIME,
         "next_retarget": next_retarget,
     }
@@ -237,7 +274,6 @@ def network_hashrate_page_stats() -> dict:
         _page_cache["ts"] = now
         _page_cache["data"] = data
     return data
-
 
 def _fmt_rate(value) -> str:
     if value is None:
@@ -296,15 +332,9 @@ def render_hash_html(d: dict) -> str:
         + "</tbody></table>"
         if rows else "<p>Waiting for more blocks.</p>"
     )
-    weighted = d.get("weighted") or {}
-    if weighted.get("hashrate") is not None:
+    if window:
         note = (
-            f"Recency-weighted estimate · {_fmt_dur(weighted.get('half_life'))} half-life · "
-            f"{weighted.get('blocks', 0)} recent blocks sampled"
-        )
-    elif window:
-        note = (
-            f"Last {window.get('blocks')}-block window · {_fmt_dur(window.get('seconds'))} elapsed · "
+            f"Last {window.get('blocks')}-block estimate · {_fmt_dur(window.get('seconds'))} elapsed · "
             f"avg {_fmt_dur(window.get('avg_block_time'))}/block"
         )
     else:
@@ -365,7 +395,7 @@ def render_hash_html(d: dict) -> str:
 
 <section>
 <h2>About</h2>
-<p>The headline estimate uses exponentially weighted recent block work: hashrate = weighted sum of (2^64 / target) divided by weighted elapsed time, with a 5-minute half-life. Fixed-block windows are shown below for comparison; block arrival variance is high with solo mining, and difficulty retargets every 60 blocks. Machine-readable fixed-window JSON: <a href="/api/network"><code>/api/network</code></a>.</p>
+<p>The headline estimate uses the most recent 10 completed blocks: hashrate = sum of (2^64 / target) divided by elapsed block time, with the latest block timed from the live tip monitor. Shorter and longer windows are shown below; block arrival variance is high with solo mining, and difficulty retargets every 60 blocks. Machine-readable fixed-window JSON: <a href="/api/network"><code>/api/network</code></a>.</p>
 </section>
 </main>
 <footer>
@@ -502,6 +532,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
+    threading.Thread(target=tip_monitor_loop, name="tip-monitor", daemon=True).start()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     server.daemon_threads = True
     log(f"sites server listening on {HOST}:{PORT} (miner={MINER_ROOT}, docs={DOCS_ROOT})")

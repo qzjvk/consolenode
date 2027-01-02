@@ -85,6 +85,23 @@ pub struct TxViewBody {
     pub confirmations: u64,
 }
 
+@derive(std.Json, Eq, Show)
+pub struct AddressTxEntry {
+    pub txid: str,
+    pub height: u64,
+    pub timestamp: u64,
+    pub received: u64,
+    pub spent: u64,
+    pub coinbase: bool,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AddressHistoryBody {
+    pub address: str,
+    pub height: u64,
+    pub txs: Vec<AddressTxEntry>,
+}
+
 @derive(http.Query)
 pub struct PeerQuery {
     pub url: str,
@@ -147,6 +164,76 @@ pub fn find_tx_in_block(block: consolenode.spec.Block, txid: str) -> Option<cons
     .None
 }
 
+fn address_history_for(state: std.sync.Shared<std.sync.Mutex<consolenode.node.NodeState>>, address: str) -> http.Response needs { std.sys.Fs } {
+    if !consolenode.spec.valid_address(address) {
+        return json_error(400u16, "invalid address")
+    }
+    let info: (str, u64) = std.sync.Shared.with_mutex(state, |mut ns: consolenode.node.NodeState| -> (str, u64) {
+        (ns.data_dir.clone(), ns.chain.height)
+    })
+    let dir: str = info.0
+    let tip: u64 = info.1
+    let owners: Map<str, str> = Map.new()
+    let amounts: Map<str, u64> = Map.new()
+    let txs: Vec<AddressTxEntry> = []
+    let h: u64 = 0u64
+    while h <= tip {
+        let b_res: Result<consolenode.spec.Block, str> = consolenode.store.load_block(dir.clone(), h)
+        match b_res {
+            .Ok(block) => {
+                let cb = block.coinbase.clone()
+                let cbid: str = consolenode.spec.coinbase_id(cb.clone())
+                let cbkey: str = "${cbid}:0"
+                owners.insert(cbkey.clone(), cb.address.clone())
+                amounts.insert(cbkey, cb.amount)
+                if cb.address == address {
+                    txs.push(AddressTxEntry {
+                        txid: cbid, height: h, timestamp: block.timestamp,
+                        received: cb.amount, spent: 0u64, coinbase: true,
+                    })
+                }
+                for ti in 0..block.transactions.len() {
+                    let tx = block.transactions[ti].clone()
+                    let tid: str = consolenode.spec.txid(tx.clone())
+                    let received: u64 = 0u64
+                    let spent: u64 = 0u64
+                    for ii in 0..tx.inputs.len() {
+                        let inp = tx.inputs[ii].clone()
+                        let key: str = "${inp.prev_txid}:${inp.prev_index}"
+                        match owners.lookup(key.clone()) {
+                            .Some(owner) => {
+                                if owner == address {
+                                    spent = spent + (amounts.lookup(key) ?? 0u64)
+                                }
+                            },
+                            .None => (),
+                        }
+                    }
+                    for oi in 0..tx.outputs.len() {
+                        let out = tx.outputs[oi].clone()
+                        let key: str = "${tid}:${oi}"
+                        owners.insert(key.clone(), out.address.clone())
+                        amounts.insert(key, out.amount)
+                        if out.address == address { received = received + out.amount }
+                    }
+                    if received > 0u64 || spent > 0u64 {
+                        txs.push(AddressTxEntry {
+                            txid: tid, height: h, timestamp: block.timestamp,
+                            received: received, spent: spent, coinbase: false,
+                        })
+                    }
+                }
+            },
+            .Err(_) => (),
+        }
+        h = h + 1u64
+    }
+    let body: AddressHistoryBody = AddressHistoryBody {
+        address: address.clone(), height: tip, txs: txs,
+    }
+    json_response(200u16, std.json.encode(body))
+}
+
 fn block_by_height(state: std.sync.Shared<std.sync.Mutex<consolenode.node.NodeState>>, height: str) -> http.Response needs { std.sys.Fs } {
     let h_opt: Option<u64> = try std.num.parse_u64(height.trim())
     let h: u64 = match h_opt {
@@ -184,6 +271,10 @@ pub service NodeApi {
     @http.get(path: "/v1/utxos/{address}")
     @http.request(req)
     fn utxos(address: str, req: http.Request) -> http.Response
+
+    @http.get(path: "/v1/address/{address}/history")
+    @http.request(req)
+    fn address_history(address: str, req: http.Request) -> http.Response
 
     @http.get(path: "/v1/block/{height}")
     @http.request(req)
@@ -302,6 +393,11 @@ pub layer NodeApiLive(move state: std.sync.Shared<std.sync.Mutex<consolenode.nod
             }
         })
         json_response(200u16, std.json.encode(body))
+    }
+
+    fn address_history(address: str, req: http.Request) -> http.Response {
+        let _ = req
+        address_history_for(state, address)
     }
 
     fn block(height: str, req: http.Request) -> http.Response {

@@ -263,6 +263,7 @@ async def proxy_rpc(method: str, path: str, headers: dict[str, str], body: bytes
             path_only in ("/health", "/v1/status", "/v1/mempool")
             or path_only.startswith("/v1/balance/")
             or path_only.startswith("/v1/utxos/")
+            or path_only.startswith("/v1/address/")
             or path_only.startswith("/v1/tx/")
             or path_only.startswith("/v1/block/")
             or path_only in ("/p2p/status",)

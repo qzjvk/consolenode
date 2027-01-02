@@ -74,6 +74,7 @@ curl -s https://console.qzjvk.link/health
 
 - Browser miner: https://miner.qzjvk.link
 - Docs: https://docs.qzjvk.link
+- Explorer (node map + chain search): https://consoleexplorer.qzjvk.link
 - Launch video: https://docs.qzjvk.link/launch.mp4
 - Public node RPC / Stratum WSS / service info: https://console.qzjvk.link
 
@@ -150,7 +151,7 @@ main.blood        CLI (init/run/status/version/help)
 vendor/           vendored librandomx.a + randomx.h + RandomX BSD license
 deploy/systemd/   systemd units (node + Stratum WebSocket bridge) + env template
 deploy/stratum-ws-bridge.py  WebSocket-to-Stratum bridge + public RPC proxy for Cloudflare Tunnel
-deploy/sites-server.py  static site server for miner.qzjvk.link and docs.qzjvk.link
+deploy/sites-server.py  static site + API server for miner/docs/hash/consoleexplorer sites
 docs-site/          plain HTML documentation served at docs.qzjvk.link
 *_tests.blood     spec, signing, UTXO, genesis, fee/maturity tests
 ```

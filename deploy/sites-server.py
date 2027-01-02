@@ -9,12 +9,15 @@ behind Cloudflare Tunnel:
 
 from __future__ import annotations
 
+import concurrent.futures
 import email.utils
+import hashlib
 import html
 import json
 import mimetypes
 import os
 import posixpath
+import socket
 import sys
 import threading
 import time
@@ -27,6 +30,24 @@ PORT = int(os.environ.get("SITES_PORT", "3335"))
 MINER_ROOT = os.environ.get("MINER_ROOT", "/home/ff/consoleminer/web")
 DOCS_ROOT = os.environ.get("DOCS_ROOT", "/home/ff/consolenode/docs-site")
 HASH_ROOT = os.environ.get("HASH_ROOT", "/home/ff/consolenode/hash-site")
+EXPLORER_ROOT = os.environ.get("EXPLORER_ROOT", "/home/ff/consolenode/explorer-site")
+EXPLORER_NODES = [
+    u.strip().rstrip("/")
+    for u in os.environ.get(
+        "EXPLORER_NODES", "https://console.qzjvk.link,https://console2.qzjvk.link"
+    ).split(",")
+    if u.strip()
+]
+EXPLORER_BLOCKS_DIR = os.environ.get("EXPLORER_BLOCKS_DIR", "/var/lib/consolenode/data/blocks")
+EXPLORER_LOCAL_NODES = {}
+for _pair in os.environ.get(
+    "EXPLORER_LOCAL_NODES",
+    "https://console.qzjvk.link=http://127.0.0.1:18081,"
+    "https://console2.qzjvk.link=http://127.0.0.1:18083",
+).split(","):
+    if "=" in _pair:
+        _k, _v = _pair.split("=", 1)
+        EXPLORER_LOCAL_NODES[_k.strip().rstrip("/")] = _v.strip().rstrip("/")
 NODE_RPC_URL = os.environ.get("NODE_RPC_URL", "http://127.0.0.1:18081").rstrip("/")
 BRIDGE_URL = os.environ.get("BRIDGE_URL", "http://127.0.0.1:3334").rstrip("/")
 # Count Stratum clients across both primary and secondary node bridges.
@@ -419,6 +440,436 @@ def render_hash_html(d: dict) -> str:
 """
 
 
+
+# ---------------------------------------------------------------------------
+# consoleexplorer.qzjvk.link: live node map + chain explorer APIs
+# ---------------------------------------------------------------------------
+
+_geo_lock = threading.Lock()
+_geo_cache: dict[str, dict] = {}
+_GEO_TTL = 6 * 3600.0
+_index_lock = threading.RLock()
+_explorer_index_state: dict = {"tip": -1, "tip_hash": "", "blocks": [], "txs": [], "tx_by_id": {}}
+_explorer_ready = {"loaded_at": 0.0}
+
+
+def _fetch_json_url(url: str, timeout: float = 4.0, headers: dict | None = None) -> dict:
+    req = urllib.request.Request(url, headers=headers or {"Accept": "application/json", "User-Agent": "console-explorer/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _ip_location(ip: str) -> dict:
+    now = time.time()
+    with _geo_lock:
+        cached = _geo_cache.get(ip)
+        if cached and now - float(cached.get("_ts", 0)) < _GEO_TTL:
+            return {k: v for k, v in cached.items() if k != "_ts"}
+    loc = {"ip": ip, "city": "", "region": "", "country": "", "org": "", "lat": None, "lon": None}
+    try:
+        data = _fetch_json_url(f"https://ipinfo.io/{urllib.parse.quote(ip)}/json", 5)
+        loc.update({
+            "city": data.get("city") or "",
+            "region": data.get("region") or "",
+            "country": data.get("country") or "",
+            "org": data.get("org") or "",
+        })
+        coord = str(data.get("loc") or "")
+        if "," in coord:
+            lat_s, lon_s = coord.split(",", 1)
+            loc["lat"] = float(lat_s)
+            loc["lon"] = float(lon_s)
+    except Exception:
+        try:
+            data = _fetch_json_url(f"https://ipapi.co/{urllib.parse.quote(ip)}/json/", 5)
+            loc.update({
+                "city": data.get("city") or "",
+                "region": data.get("region") or "",
+                "country": data.get("country_code") or data.get("country_name") or "",
+                "org": data.get("org") or data.get("asn") or "",
+            })
+            if data.get("latitude") is not None and data.get("longitude") is not None:
+                loc["lat"] = float(data["latitude"])
+                loc["lon"] = float(data["longitude"])
+        except Exception as exc:  # noqa: BLE001
+            loc["error"] = str(exc)[:120]
+    with _geo_lock:
+        saved = dict(loc)
+        saved["_ts"] = now
+        _geo_cache[ip] = saved
+    return loc
+
+
+def _resolve_public_ip(host: str) -> str | None:
+    try:
+        infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+        v4 = [i[4][0] for i in infos if i[0] == socket.AF_INET]
+        if v4:
+            return v4[0]
+        if infos:
+            return infos[0][4][0]
+    except Exception:
+        pass
+    return None
+
+
+def _node_label(url: str) -> str:
+    host = urllib.parse.urlsplit(url).hostname or url
+    return host.split(".", 1)[0] if host.startswith("console") else host
+
+
+def _explorer_node(node_url: str) -> dict:
+    parsed = urllib.parse.urlsplit(node_url)
+    host = parsed.hostname or node_url
+    ip = _resolve_public_ip(host)
+    health = None
+    error = ""
+    try:
+        health = _fetch_json_url(node_url + "/health", 4)
+    except Exception as exc:  # noqa: BLE001
+        error = str(exc)[:160]
+    peers = None
+    local = EXPLORER_LOCAL_NODES.get(node_url)
+    if local:
+        try:
+            peers_data = _fetch_json_url(local + "/v1/peers", 2)
+            peers = peers_data.get("peers") or []
+        except Exception:
+            peers = None
+    location = _ip_location(ip) if ip else {"ip": None, "city": "", "region": "", "country": "", "lat": None, "lon": None}
+    return {
+        "url": node_url,
+        "label": _node_label(node_url),
+        "host": host,
+        "ip": ip,
+        "location": location,
+        "online": bool(health and health.get("ok")),
+        "error": error,
+        "health": health or {},
+        "peers": peers,
+        "peers_count": (health or {}).get("peers", len(peers) if peers is not None else 0),
+    }
+
+
+def explorer_nodes() -> dict:
+    nodes = []
+    workers = max(1, min(8, len(EXPLORER_NODES)))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+        futs = [ex.submit(_explorer_node, u) for u in EXPLORER_NODES]
+        for f in futs:
+            try:
+                nodes.append(f.result())
+            except Exception as exc:  # noqa: BLE001
+                nodes.append({"url": "", "label": "node", "host": "", "ip": None,
+                              "online": False, "error": str(exc)[:160], "health": {}, "location": {}})
+    return {
+        "ok": True,
+        "service": "consoleexplorer.qzjvk.link",
+        "updated_at": time.time(),
+        "node_count": len(nodes),
+        "online_count": sum(1 for n in nodes if n.get("online")),
+        "nodes": nodes,
+    }
+
+
+def _tx_body(tx: dict) -> str:
+    parts = [f"CONSOLE-TX-v1\nversion={tx.get('version')}\nlocktime={tx.get('locktime')}\n"]
+    for inp in tx.get("inputs") or []:
+        parts.append(f"in {inp.get('prev_txid')}:{inp.get('prev_index')}\n")
+    for out in tx.get("outputs") or []:
+        parts.append(f"out {out.get('address')}:{out.get('amount')}\n")
+    return "".join(parts)
+
+
+def _txid(tx: dict) -> str:
+    return hashlib.sha256(_tx_body(tx).encode()).hexdigest()
+
+
+def _coinbase_id(cb: dict) -> str:
+    body = (
+        "CONSOLE-CB-v1\n"
+        f"height={int(cb.get('height', 0))}\n"
+        f"address={cb.get('address', '')}\n"
+        f"amount={int(cb.get('amount', 0))}\n"
+        f"extra={cb.get('extra', '')}\n"
+    )
+    return hashlib.sha256(body.encode()).hexdigest()
+
+
+def _explorer_load_block(height: int) -> dict:
+    if EXPLORER_BLOCKS_DIR:
+        path = os.path.join(EXPLORER_BLOCKS_DIR, f"{int(height)}.json")
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                return json.load(fh)
+        except Exception:
+            pass
+    return _node_get(f"/v1/block/{int(height)}")
+
+
+def _index_add_block(idx: dict, block: dict) -> None:
+    h = int(block.get("height", 0))
+    ts = int(block.get("timestamp", 0))
+    bh = str(block.get("hash", ""))
+    cb = block.get("coinbase") or {}
+    txs = block.get("transactions") or []
+    idx["blocks"].append({
+        "height": h,
+        "hash": bh,
+        "prev_hash": block.get("prev_hash", ""),
+        "timestamp": ts,
+        "target": int(block.get("target", 0)),
+        "tx_count": 1 + len(txs),
+        "coinbase": {
+            "txid": _coinbase_id(cb) if cb else "",
+            "address": cb.get("address", ""),
+            "amount": int(cb.get("amount", 0)),
+        } if cb else None,
+    })
+    if cb:
+        cbid = _coinbase_id(cb)
+        amount = int(cb.get("amount", 0))
+        rec = {
+            "txid": cbid, "height": h, "timestamp": ts, "coinbase": True,
+            "input_count": 0, "output_count": 1,
+            "inputs": [],
+            "outputs": [{"address": cb.get("address", ""), "amount": amount}],
+            "total_out_atomic": amount,
+        }
+        idx["txs"].append(rec)
+        idx["tx_by_id"][cbid] = rec
+    for tx in txs:
+        tid = _txid(tx)
+        ins = tx.get("inputs") or []
+        outs = tx.get("outputs") or []
+        rec = {
+            "txid": tid, "height": h, "timestamp": ts, "coinbase": False,
+            "input_count": len(ins), "output_count": len(outs),
+            "inputs": [{"prev_txid": i.get("prev_txid", ""), "prev_index": int(i.get("prev_index", 0))} for i in ins],
+            "outputs": [{"address": o.get("address", ""), "amount": int(o.get("amount", 0))} for o in outs],
+            "total_out_atomic": sum(int(o.get("amount", 0)) for o in outs),
+        }
+        idx["txs"].append(rec)
+        idx["tx_by_id"][tid] = rec
+    idx["tip"] = h
+    idx["tip_hash"] = bh
+
+
+def _explorer_reset_index() -> dict:
+    idx = {"tip": -1, "tip_hash": "", "blocks": [], "txs": [], "tx_by_id": {}}
+    return idx
+
+
+def explorer_index() -> dict:
+    with _index_lock:
+        try:
+            status = _node_get("/v1/status")
+            tip = int(status.get("height", 0))
+            tip_hash = str(status.get("tip_hash", ""))
+        except Exception:
+            tip, tip_hash = -1, ""
+        idx = _explorer_index_state
+        if tip < 0:
+            return idx
+        if idx["tip"] >= 0 and idx["tip"] == tip and idx["tip_hash"] == tip_hash:
+            return idx
+        rebuild = idx["tip"] < 0 or tip < idx["tip"]
+        if not rebuild and idx["tip"] >= 0:
+            # detect reorg by checking stored tip hash if same height, or next block linkage
+            if idx["tip"] == tip and idx["tip_hash"] != tip_hash:
+                rebuild = True
+        if rebuild:
+            idx = _explorer_reset_index()
+            _explorer_index_state.clear()
+            _explorer_index_state.update(idx)
+        # verify next block links to current tip; otherwise rebuild once
+        start = idx["tip"] + 1
+        if not rebuild and start <= tip:
+            try:
+                nxt = _explorer_load_block(start)
+                if str(nxt.get("prev_hash", "")) != idx["tip_hash"] and idx["tip"] >= 0:
+                    idx = _explorer_reset_index()
+                    _explorer_index_state.clear()
+                    _explorer_index_state.update(idx)
+                    start = 0
+            except Exception:
+                pass
+        for h in range(start, tip + 1):
+            try:
+                block = _explorer_load_block(h)
+                _index_add_block(idx, block)
+            except Exception as exc:  # noqa: BLE001
+                log(f"explorer index block {h} failed: {exc}")
+                break
+        idx["loaded_at"] = time.time()
+        _explorer_index_state.clear()
+        _explorer_index_state.update(idx)
+        return _explorer_index_state
+
+
+def explorer_overview() -> dict:
+    idx = explorer_index()
+    try:
+        status = _node_get("/v1/status")
+    except Exception:
+        status = {}
+    height = int(status.get("height", idx.get("tip", 0)))
+    tx_total = len(idx.get("txs") or [])
+    recent_txs = list(reversed(idx.get("txs") or []))[:40]
+    recent_blocks = list(reversed(idx.get("blocks") or []))[:20]
+    return {
+        "ok": True,
+        "updated_at": time.time(),
+        "height": height,
+        "tip_hash": status.get("tip_hash", idx.get("tip_hash", "")),
+        "target": status.get("target", 0),
+        "total_supply_atomic": status.get("total_supply", 0),
+        "mempool": status.get("mempool", 0),
+        "peers": status.get("peers", 0),
+        "blocks_indexed": len(idx.get("blocks") or []),
+        "tx_count": tx_total,
+        "recent_blocks": recent_blocks,
+        "recent_txs": recent_txs,
+        "indexed_tip": idx.get("tip", -1),
+    }
+
+
+def explorer_transactions(query: dict) -> dict:
+    idx = explorer_index()
+    txs = list(reversed(idx.get("txs") or []))
+    q = (query.get("q") or [""])[0].strip()
+    address = (query.get("address") or [""])[0].strip()
+    if q:
+        ql = q.lower()
+        filtered = []
+        for tx in txs:
+            if ql in tx["txid"].lower() or ql == str(tx["height"]) or any(
+                ql in str(o.get("address", "")).lower() for o in tx.get("outputs") or []
+            ):
+                filtered.append(tx)
+        txs = filtered
+    if address:
+        txs = [tx for tx in txs if any(o.get("address") == address for o in tx.get("outputs") or [])]
+    try:
+        offset = max(0, int((query.get("offset") or ["0"])[0]))
+    except ValueError:
+        offset = 0
+    try:
+        limit = max(1, min(200, int((query.get("limit") or ["50"])[0])))
+    except ValueError:
+        limit = 50
+    return {
+        "ok": True,
+        "total": len(txs),
+        "offset": offset,
+        "limit": limit,
+        "txs": txs[offset:offset + limit],
+    }
+
+
+def explorer_wallets() -> dict:
+    idx = explorer_index()
+    seen: list[str] = []
+    for tx in reversed(idx.get("txs") or []):
+        for out in tx.get("outputs") or []:
+            addr = str(out.get("address") or "")
+            if addr.startswith("console1") and addr not in seen:
+                seen.append(addr)
+            if len(seen) >= 12:
+                break
+        if len(seen) >= 12:
+            break
+
+    def _bal(addr: str):
+        try:
+            b = _node_get(f"/v1/balance/{addr}")
+            return {"address": addr,
+                    "confirmed_atomic": int(b.get("confirmed", 0)),
+                    "spendable_atomic": int(b.get("spendable", 0)),
+                    "pending_atomic": int(b.get("pending", 0)),
+                    "height": int(b.get("height", 0))}
+        except Exception as exc:  # noqa: BLE001
+            return {"address": addr, "error": str(exc)[:100]}
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, max(1, len(seen)))) as ex:
+        wallets = list(ex.map(_bal, seen))
+    return {"ok": True, "updated_at": time.time(), "wallets": wallets}
+
+
+def explorer_block(height: int) -> dict:
+    idx = explorer_index()
+    block = _explorer_load_block(height)
+    txs = []
+    for tx in block.get("transactions") or []:
+        tid = _txid(tx)
+        txs.append({
+            "txid": tid, "coinbase": False,
+            "input_count": len(tx.get("inputs") or []),
+            "output_count": len(tx.get("outputs") or []),
+            "total_out_atomic": sum(int(o.get("amount", 0)) for o in tx.get("outputs") or []),
+        })
+    cb = block.get("coinbase") or {}
+    if cb:
+        txs.insert(0, {
+            "txid": _coinbase_id(cb), "coinbase": True,
+            "input_count": 0, "output_count": 1,
+            "total_out_atomic": int(cb.get("amount", 0)),
+        })
+    return {"ok": True, "block": block, "txs": txs}
+
+
+def explorer_tx(txid: str) -> dict:
+    idx = explorer_index()
+    rec = idx.get("tx_by_id", {}).get(txid)
+    if rec is not None:
+        return {"ok": True, "tx": rec}
+    try:
+        data = _node_get(f"/v1/tx/{urllib.parse.quote(txid)}")
+        return {"ok": True, "tx": data}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)[:160]}
+
+
+def explorer_address(address: str) -> dict:
+    if not (address.startswith("console1") and len(address) == 80):
+        return {"ok": False, "error": "invalid CONSOLE address"}
+    out = {"ok": True, "address": address}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
+        fbal = ex.submit(_node_get, f"/v1/balance/{address}")
+        futx = ex.submit(_node_get, f"/v1/utxos/{address}")
+        fhis = ex.submit(_node_get, f"/v1/address/{address}/history")
+        for key, fut in (("balance", fbal), ("utxos", futx), ("history", fhis)):
+            try:
+                out[key] = fut.result()
+            except Exception as exc:  # noqa: BLE001
+                out[key] = {"error": str(exc)[:140]} if key != "history" else {"txs": [], "error": str(exc)[:140]}
+    return out
+
+
+def explorer_api_dispatch(raw_path: str, query: dict) -> tuple[int, dict]:
+    try:
+        if raw_path == "/api/explorer/nodes":
+            return 200, explorer_nodes()
+        if raw_path == "/api/explorer/overview":
+            return 200, explorer_overview()
+        if raw_path == "/api/explorer/transactions":
+            return 200, explorer_transactions(query)
+        if raw_path == "/api/explorer/wallets":
+            return 200, explorer_wallets()
+        if raw_path.startswith("/api/explorer/block/"):
+            h = int(raw_path.rsplit("/", 1)[1])
+            return 200, explorer_block(h)
+        if raw_path.startswith("/api/explorer/tx/"):
+            return 200, explorer_tx(raw_path.rsplit("/", 1)[1])
+        if raw_path.startswith("/api/explorer/address/"):
+            return 200, explorer_address(raw_path.rsplit("/", 1)[1])
+        return 404, {"ok": False, "error": "not found"}
+    except ValueError:
+        return 400, {"ok": False, "error": "invalid parameter"}
+    except Exception as exc:  # noqa: BLE001
+        return 502, {"ok": False, "error": str(exc)[:200]}
+
+
 def log(msg: str) -> None:
     ts = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
     print(f"[{ts}] {msg}", file=sys.stderr, flush=True)
@@ -442,6 +893,8 @@ class Handler(BaseHTTPRequestHandler):
             return DOCS_ROOT, "docs"
         if host.startswith("hash."):
             return HASH_ROOT, "hash"
+        if host.startswith("consoleexplorer."):
+            return EXPLORER_ROOT, "explorer"
         return None, "unknown"
 
     def _serve(self, send_body: bool) -> None:
@@ -452,6 +905,11 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         raw_path = urllib.parse.unquote(parsed.path)
         _, kind = self._root()
+        if kind == "explorer" and raw_path.startswith("/api/explorer/"):
+            query = urllib.parse.parse_qs(parsed.query)
+            status, payload = explorer_api_dispatch(raw_path, query)
+            self._json(status, payload)
+            return
         if kind == "hash" and raw_path == "/api/network":
             try:
                 payload = network_hashrate_stats()
@@ -517,6 +975,18 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store" if ext in (".html", ".htm") else "public, max-age=300")
         self.end_headers()
         if send_body and data:
+            self.wfile.write(data)
+
+    def _json(self, status: int, payload: dict) -> None:
+        data = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        if self.command != "HEAD":
             self.wfile.write(data)
 
     def _plain(self, status: int, text: str) -> None:

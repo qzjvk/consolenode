@@ -1,5 +1,5 @@
 [Unit]
-Description=CONSOLE static sites server (miner.qzjvk.link, docs.qzjvk.link)
+Description=CONSOLE static sites server (miner.qzjvk.link, docs.qzjvk.link, hash.qzjvk.link, consoleexplorer.qzjvk.link)
 After=network-online.target
 Wants=network-online.target
 
@@ -14,6 +14,9 @@ Environment=SITES_PORT=3335
 Environment=MINER_ROOT=/home/ff/consoleminer/web
 Environment=DOCS_ROOT=/home/ff/consolenode/docs-site
 Environment=HASH_ROOT=/home/ff/consolenode/hash-site
+Environment=EXPLORER_ROOT=/home/ff/consolenode/explorer-site
+Environment=EXPLORER_NODES=https://console.qzjvk.link,https://console2.qzjvk.link
+Environment=EXPLORER_LOCAL_NODES=https://console.qzjvk.link=http://127.0.0.1:18081,https://console2.qzjvk.link=http://127.0.0.1:18083
 NoNewPrivileges=true
 PrivateTmp=true
 

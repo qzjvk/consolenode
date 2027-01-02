@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CONSOLE Explorer — node map & chain</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  :root { --bg:#0b1016; --panel:#121a24; --panel2:#182230; --line:#243244; --text:#e8eef6; --muted:#8fa3b8; --accent:#f7931a; --green:#38d17a; --red:#f45b69; --blue:#67a7ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background:var(--bg); color:var(--text); }
+  a { color:var(--blue); text-decoration:none; } a:hover { text-decoration:underline; }
+  header { padding:18px 22px; border-bottom:1px solid var(--line); display:flex; flex-wrap:wrap; gap:12px; align-items:center; justify-content:space-between; background:linear-gradient(180deg,#121a24,#0d141d); }
+  h1 { margin:0; font-size:22px; letter-spacing:.5px; }
+  h1 span { color:var(--accent); }
+  .nav { display:flex; gap:14px; flex-wrap:wrap; font-size:12px; }
+  main { padding:18px 22px 50px; max-width:1500px; margin:0 auto; }
+  .grid { display:grid; gap:14px; }
+  .stats { grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); margin-bottom:14px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px; }
+  .stat .label { color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.6px; }
+  .stat .value { font-size:20px; margin-top:5px; font-weight:700; }
+  .two { grid-template-columns: 1.15fr .85fr; }
+  @media (max-width:1050px) { .two { grid-template-columns:1fr; } }
+  #map { height:360px; width:100%; border-radius:8px; background:#0a121b; border:1px solid var(--line); }
+  .node-card { border:1px solid var(--line); background:var(--panel2); border-radius:8px; padding:10px 12px; margin-top:9px; display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+  .node-card .name { font-weight:700; }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--red); margin-right:6px; }
+  .dot.on { background:var(--green); box-shadow:0 0 8px var(--green); }
+  .muted { color:var(--muted); font-size:12px; }
+  .small { font-size:11px; }
+  h2 { font-size:14px; margin:0 0 10px; color:var(--accent); letter-spacing:.7px; text-transform:uppercase; }
+  table { width:100%; border-collapse:collapse; font-size:12px; }
+  th { text-align:left; color:var(--muted); font-weight:500; border-bottom:1px solid var(--line); padding:6px 6px; }
+  td { border-bottom:1px solid #1b2634; padding:6px 6px; vertical-align:top; word-break:break-all; }
+  tr.click { cursor:pointer; } tr.click:hover { background:#172331; }
+  .mono { font-family:inherit; }
+  .pill { display:inline-block; padding:2px 7px; border-radius:999px; background:#1d2b3b; color:var(--muted); font-size:10px; }
+  .pill.green { color:var(--green); background:#0f2b1d; }
+  .pill.orange { color:var(--accent); background:#2e2110; }
+  input[type=text] { width:100%; padding:9px 11px; border-radius:7px; border:1px solid var(--line); background:#0c131c; color:var(--text); font:inherit; font-size:12px; }
+  button { padding:8px 12px; border-radius:7px; border:1px solid var(--line); background:#1c2a3b; color:var(--text); font:inherit; font-size:12px; cursor:pointer; }
+  button:hover { border-color:var(--accent); } button:disabled { opacity:.4; cursor:default; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .wallettiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:8px; }
+  .wallettile { background:var(--panel2); border:1px solid var(--line); border-radius:8px; padding:9px; cursor:pointer; font-size:11px; }
+  .wallettile:hover { border-color:var(--accent); }
+  .wallettile .bal { font-size:15px; color:var(--green); margin-top:4px; font-weight:700; }
+  pre { white-space:pre-wrap; word-break:break-word; font-size:11px; background:#0b121a; border:1px solid var(--line); border-radius:8px; padding:10px; max-height:360px; overflow:auto; }
+  .split { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  @media (max-width:800px) { .split { grid-template-columns:1fr; } main { padding:12px; } }
+  section { margin-top:14px; }
+  .copy { color:var(--blue); cursor:pointer; }
+</style>
+</head>
+<body>
+<header>
+  <h1>CONSOLE <span>Explorer</span></h1>
+  <div class="nav">
+    <a href="https://console.qzjvk.link">Node RPC</a>
+    <a href="https://hash.qzjvk.link">Hashrate</a>
+    <a href="https://miner.qzjvk.link">Miner</a>
+    <a href="https://docs.qzjvk.link">Docs</a>
+    <span class="pill green" id="livePill">● live</span>
+  </div>
+</header>
+<main>
+  <div class="grid stats">
+    <div class="card stat"><div class="label">Nodes</div><div class="value" id="statNodes">—</div></div>
+    <div class="card stat"><div class="label">Block height</div><div class="value" id="statHeight">—</div></div>
+    <div class="card stat"><div class="label">Total supply</div><div class="value" id="statSupply">—</div></div>
+    <div class="card stat"><div class="label">Transactions</div><div class="value" id="statTxs">—</div></div>
+    <div class="card stat"><div class="label">Mempool</div><div class="value" id="statMempool">—</div></div>
+    <div class="card stat"><div class="label">Peers</div><div class="value" id="statPeers">—</div></div>
+  </div>
+
+  <div class="grid two">
+    <section class="card">
+      <h2>Live node map</h2>
+      <div id="map"></div>
+      <div class="muted small" style="margin-top:8px">Location is derived <strong>only from each node hostname's resolved public IP</strong>. Hosts behind Cloudflare show the Cloudflare edge IP/location, not the origin server's physical location.</div>
+      <div id="nodeCards"></div>
+    </section>
+    <section class="card">
+      <h2>Recent blocks</h2>
+      <div style="max-height:390px;overflow:auto"><table id="recentBlocks"></table></div>
+    </section>
+  </div>
+
+  <section class="card">
+    <h2>All transactions</h2>
+    <div class="row" style="margin-bottom:8px">
+      <input id="txFilter" type="text" placeholder="Filter by txid, txid prefix, block height, or wallet address…" style="flex:1;min-width:220px">
+      <button id="txSearch">Filter</button>
+      <span class="muted small" id="txCount"></span>
+    </div>
+    <div style="overflow:auto"><table id="txTable"></table></div>
+    <div class="row" style="margin-top:10px">
+      <button id="txPrev">← Prev</button>
+      <span class="muted small" id="txPage"></span>
+      <button id="txNext">Next →</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Wallet balances</h2>
+    <div class="row" style="margin-bottom:10px">
+      <input id="addrInput" type="text" placeholder="Enter console1… wallet address" style="flex:1;min-width:240px">
+      <button id="addrLookup">Check balance</button>
+    </div>
+    <div id="addrResult" class="muted">Enter a wallet address or click a recent wallet below.</div>
+    <h2 style="margin-top:16px">Recent wallets</h2>
+    <div id="recentWallets" class="wallettiles"></div>
+  </section>
+
+  <section class="card" id="detailCard" style="display:none">
+    <h2 id="detailTitle">Detail</h2>
+    <div id="detailBody"></div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const fmt = (atomic) => {
+  const n = Number(atomic || 0) / 1e8;
+  return n.toLocaleString(undefined, {maximumFractionDigits: 8});
+};
+const short = (s, n = 14) => !s ? '' : (s.length <= n * 2 ? s : s.slice(0, n) + '…' + s.slice(-6));
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const usdTime = (ts) => {
+  if (!ts) return '—';
+  const d = new Date(Number(ts) * 1000);
+  return d.toLocaleString();
+};
+async function api(path) {
+  const r = await fetch(path, {cache: 'no-store'});
+  const j = await r.json();
+  if (!r.ok || j.ok === false) throw new Error(j.error || ('HTTP ' + r.status));
+  return j;
+}
+let map = null, markerLayer = null, mapInit = false;
+function initMap() {
+  if (mapInit || typeof L === 'undefined') return;
+  map = L.map('map', {worldCopyJump: true, minZoom: 1}).setView([20, 0], 2);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 12, attribution: '&copy; OpenStreetMap contributors'
+  }).addTo(map);
+  markerLayer = L.layerGroup().addTo(map);
+  mapInit = true;
+}
+function renderNodes(data) {
+  $('statNodes').textContent = `${data.online_count}/${data.node_count}`;
+  const cards = [];
+  const coordsSeen = {};
+  if (mapInit) markerLayer.clearLayers();
+  for (const n of data.nodes || []) {
+    const h = n.health || {};
+    const loc = n.location || {};
+    const locTxt = [loc.city, loc.region, loc.country].filter(Boolean).join(', ') || 'unknown location';
+    cards.push(`<div class="node-card">
+      <div>
+        <div class="name"><span class="dot ${n.online ? 'on' : ''}"></span>${esc(n.label || n.host)} <span class="muted small">${esc(n.url)}</span></div>
+        <div class="muted small">IP: <span class="mono">${esc(n.ip || '—')}</span> · ${esc(locTxt)}${loc.org ? ' · ' + esc(loc.org) : ''}</div>
+        <div class="muted small">${n.error ? '⚠ ' + esc(n.error) : `height ${esc(h.height ?? '—')} · peers ${esc(h.peers ?? '—')} · mempool ${esc(h.mempool ?? '—')} · ${esc(h.version || 'consolenode')}`}</div>
+        ${n.peers && n.peers.length ? `<div class="muted small">peer list: ${esc(n.peers.join(', '))}</div>` : ''}
+      </div>
+      <div class="muted small">${n.online ? '<span class="pill green">online</span>' : '<span class="pill">offline</span>'}</div>
+    </div>`);
+    if (mapInit && loc.lat != null && loc.lon != null) {
+      const key = `${Number(loc.lat).toFixed(2)},${Number(loc.lon).toFixed(2)}`;
+      const dup = coordsSeen[key] || 0;
+      coordsSeen[key] = dup + 1;
+      const lat = Number(loc.lat) + (dup * 0.35);
+      const lon = Number(loc.lon) + (dup * 0.35);
+      const m = L.marker([lat, lon]).addTo(markerLayer);
+      m.bindPopup(`<b>${esc(n.label || n.host)}</b><br>${esc(n.url)}<br>IP: ${esc(n.ip || '—')}<br>${esc(locTxt)}<br>height: ${esc(h.height ?? '—')} · peers: ${esc(h.peers ?? '—')}`);
+    }
+  }
+  $('nodeCards').innerHTML = cards.join('');
+  if (mapInit && markerLayer && markerLayer.getLayers().length) {
+    const group = L.featureGroup(markerLayer.getLayers());
+    map.fitBounds(group.getBounds().pad(0.35));
+  }
+}
+async function loadNodes() {
+  try { renderNodes(await api('/api/explorer/nodes')); } catch (e) { $('nodeCards').innerHTML = `<div class="muted">node map unavailable: ${esc(e.message)}</div>`; }
+}
+function renderRecentBlocks(blocks) {
+  const rows = ['<thead><tr><th>Height</th><th>Time</th><th>Txs</th><th>Coinbase</th><th>Hash</th></tr></thead><tbody>'];
+  for (const b of blocks || []) {
+    rows.push(`<tr class="click" data-h="${b.height}">
+      <td><b>${b.height}</b></td>
+      <td class="muted">${esc(usdTime(b.timestamp))}</td>
+      <td>${b.tx_count}</td>
+      <td class="muted">${b.coinbase ? `${esc(short(b.coinbase.address, 10))} · +${fmt(b.coinbase.amount)}` : '—'}</td>
+      <td class="mono muted">${esc(short(b.hash, 12))}</td>
+    </tr>`);
+  }
+  rows.push('</tbody>');
+  $('recentBlocks').innerHTML = rows.join('');
+  document.querySelectorAll('#recentBlocks tr.click').forEach((tr) => tr.onclick = () => loadBlock(tr.dataset.h));
+}
+let txOffset = 0, txLimit = 25, txQuery = '';
+async function loadTransactions(offset = txOffset) {
+  txOffset = Math.max(0, offset);
+  try {
+    const q = encodeURIComponent(txQuery);
+    const d = await api(`/api/explorer/transactions?offset=${txOffset}&limit=${txLimit}&q=${q}`);
+    $('txCount').textContent = `${d.total.toLocaleString()} transaction(s)`;
+    const rows = ['<thead><tr><th>Txid</th><th>Block</th><th>Type</th><th>Inputs / Outputs</th><th>Outputs</th></tr></thead><tbody>'];
+    for (const tx of d.txs || []) {
+      const outs = (tx.outputs || []).slice(0, 3).map(o => `${short(o.address, 8)}: ${fmt(o.amount)}`).join('<br>');
+      rows.push(`<tr class="click" data-tx="${esc(tx.txid)}">
+        <td class="mono">${esc(short(tx.txid, 12))}</td>
+        <td><a href="#" data-block="${tx.height}">${tx.height}</a></td>
+        <td>${tx.coinbase ? '<span class="pill orange">coinbase</span>' : '<span class="pill">transfer</span>'}</td>
+        <td>${tx.input_count} / ${tx.output_count}</td>
+        <td class="muted">${outs || '—'}</td>
+      </tr>`);
+    }
+    rows.push('</tbody>');
+    $('txTable').innerHTML = rows.join('');
+    $('txPage').textContent = `page ${Math.floor(txOffset / txLimit) + 1} / ${Math.max(1, Math.ceil(d.total / txLimit))}`;
+    $('txPrev').disabled = txOffset <= 0;
+    $('txNext').disabled = txOffset + txLimit >= d.total;
+    document.querySelectorAll('#txTable tr.click').forEach((tr) => {
+      tr.onclick = (ev) => {
+        if (ev.target && ev.target.dataset && ev.target.dataset.block) {
+          ev.preventDefault(); loadBlock(ev.target.dataset.block); return;
+        }
+        loadTx(tr.dataset.tx);
+      };
+    });
+  } catch (e) { $('txCount').textContent = 'transactions unavailable: ' + e.message; }
+}
+async function loadOverview() {
+  try {
+    const d = await api('/api/explorer/overview');
+    $('statHeight').textContent = d.height;
+    $('statSupply').textContent = fmt(d.total_supply_atomic) + ' C';
+    $('statTxs').textContent = Number(d.tx_count || 0).toLocaleString();
+    $('statMempool').textContent = d.mempool;
+    $('statPeers').textContent = d.peers;
+    renderRecentBlocks(d.recent_blocks || []);
+  } catch (e) { $('statHeight').textContent = 'error'; }
+}
+async function loadWallets() {
+  try {
+    const d = await api('/api/explorer/wallets');
+    const tiles = (d.wallets || []).map(w => `<div class="wallettile" data-addr="${esc(w.address)}">
+      <div class="mono">${esc(short(w.address, 12))}</div>
+      <div class="bal">${w.error ? 'unavailable' : fmt(w.confirmed_atomic) + ' CONSOLE'}</div>
+      <div class="muted small">spendable ${w.error ? '—' : fmt(w.spendable_atomic)}${w.pending_atomic ? ' · pending ' + fmt(w.pending_atomic) : ''}</div>
+    </div>`).join('');
+    $('recentWallets').innerHTML = tiles || '<div class="muted">No wallets seen yet.</div>';
+    document.querySelectorAll('.wallettile').forEach(el => el.onclick = () => { $('addrInput').value = el.dataset.addr; lookupAddress(el.dataset.addr); });
+  } catch (e) { $('recentWallets').innerHTML = `<div class="muted">${esc(e.message)}</div>`; }
+}
+function showDetail(title, html) {
+  $('detailCard').style.display = 'block';
+  $('detailTitle').textContent = title;
+  $('detailBody').innerHTML = html;
+  $('detailCard').scrollIntoView({behavior: 'smooth', block: 'start'});
+}
+async function loadBlock(height) {
+  showDetail(`Block ${height}`, '<div class="muted">Loading block…</div>');
+  try {
+    const d = await api('/api/explorer/block/' + encodeURIComponent(height));
+    const b = d.block || {};
+    const cb = b.coinbase || {};
+    const txs = (d.txs || []).map(tx => `<tr class="click" data-tx="${esc(tx.txid)}"><td class="mono">${esc(short(tx.txid, 14))}</td><td>${tx.coinbase ? 'coinbase' : 'transfer'}</td><td>${tx.input_count}/${tx.output_count}</td><td>${fmt(tx.total_out_atomic)} C</td></tr>`).join('');
+    showDetail(`Block ${b.height ?? height}`, `
+      <div class="grid stats">
+        <div class="card stat"><div class="label">Timestamp</div><div class="value small">${esc(usdTime(b.timestamp))}</div></div>
+        <div class="card stat"><div class="label">Transactions</div><div class="value">${(d.txs || []).length}</div></div>
+        <div class="card stat"><div class="label">Coinbase</div><div class="value small">${fmt(cb.amount || 0)} C</div></div>
+      </div>
+      <div class="muted small">Hash: <span class="mono">${esc(b.hash || '—')}</span><br>Prev: <span class="mono">${esc(b.prev_hash || '—')}</span><br>Coinbase address: ${esc(cb.address || '—')}</div>
+      <table style="margin-top:10px"><thead><tr><th>Txid</th><th>Type</th><th>In/Out</th><th>Total out</th></tr></thead><tbody>${txs}</tbody></table>`);
+    document.querySelectorAll('#detailBody tr.click').forEach(tr => tr.onclick = () => loadTx(tr.dataset.tx));
+  } catch (e) { showDetail(`Block ${height}`, `<div class="muted">Error: ${esc(e.message)}</div>`); }
+}
+async function loadTx(txid) {
+  showDetail('Transaction ' + short(txid, 10), '<div class="muted">Loading transaction…</div>');
+  try {
+    const d = await api('/api/explorer/tx/' + encodeURIComponent(txid));
+    const tx = d.tx || {};
+    if (tx.tx && tx.txid) { // fallback node tx view
+      const raw = tx.tx;
+      showDetail('Transaction ' + short(tx.txid, 10), `<div class="muted small">Block ${tx.block_height || 'mempool'} · ${tx.confirmations || 0} confirmations</div><pre>${esc(JSON.stringify(raw, null, 2))}</pre>`);
+      return;
+    }
+    const ins = (tx.inputs || []).map(i => `<li class="mono">${esc(i.prev_txid)}:${i.prev_index}</li>`).join('') || '<li class="muted">coinbase (no inputs)</li>';
+    const outs = (tx.outputs || []).map(o => `<li><a href="#" class="wallet-link" data-addr="${esc(o.address)}">${esc(o.address)}</a> — <b>${fmt(o.amount)} CONSOLE</b></li>`).join('');
+    showDetail('Transaction ' + short(tx.txid, 12), `
+      <div class="muted small">Block <a href="#" data-block="${tx.height}">${tx.height}</a> · ${esc(usdTime(tx.timestamp))} · ${tx.coinbase ? '<span class="pill orange">coinbase</span>' : '<span class="pill">transfer</span>'}</div>
+      <div class="split" style="margin-top:10px">
+        <div><h2>Inputs (${tx.input_count || 0})</h2><ul class="small">${ins}</ul></div>
+        <div><h2>Outputs (${tx.output_count || 0})</h2><ul class="small">${outs}</ul></div>
+      </div>`);
+    document.querySelectorAll('#detailBody a[data-addr]').forEach(a => a.onclick = (ev) => { ev.preventDefault(); $('addrInput').value = a.dataset.addr; lookupAddress(a.dataset.addr); });
+    document.querySelectorAll('#detailBody a[data-block]').forEach(a => a.onclick = (ev) => { ev.preventDefault(); loadBlock(a.dataset.block); });
+  } catch (e) { showDetail('Transaction', `<div class="muted">Error: ${esc(e.message)}</div>`); }
+}
+async function lookupAddress(addr) {
+  addr = (addr || '').trim();
+  if (!addr) return;
+  $('addrInput').value = addr;
+  $('addrResult').innerHTML = '<div class="muted">Loading wallet…</div>';
+  try {
+    const d = await api('/api/explorer/address/' + encodeURIComponent(addr));
+    const bal = d.balance || {};
+    const utxos = (d.utxos && d.utxos.utxos) || [];
+    const hist = (d.history && d.history.txs) || [];
+    const histRows = hist.slice().reverse().map(e => {
+      const net = Number(e.received || 0) - Number(e.spent || 0);
+      const sign = net > 0 ? '+' : (net < 0 ? '-' : '');
+      return `<tr><td>${e.height}</td><td>${sign}${fmt(Math.abs(net))} C</td><td>${e.coinbase ? 'mining' : (net >= 0 ? 'received' : 'sent')}</td><td class="mono">${esc(short(e.txid, 12))}</td></tr>`;
+    }).join('');
+    $('addrResult').innerHTML = `
+      <div class="muted small mono">${esc(addr)}</div>
+      <div class="grid stats" style="margin-top:8px">
+        <div class="card stat"><div class="label">Confirmed</div><div class="value">${fmt(bal.confirmed)} C</div></div>
+        <div class="card stat"><div class="label">Spendable</div><div class="value">${fmt(bal.spendable)} C</div></div>
+        <div class="card stat"><div class="label">Pending</div><div class="value">${fmt(bal.pending)} C</div></div>
+        <div class="card stat"><div class="label">Immature</div><div class="value">${fmt(Math.max(0, Number(bal.confirmed || 0) - Number(bal.spendable || 0)))} C</div></div>
+      </div>
+      <div class="split">
+        <div><h2>UTXOs (${utxos.length})</h2><div style="max-height:220px;overflow:auto"><table><thead><tr><th>Txid</th><th>Amount</th><th>Height</th></tr></thead><tbody>${utxos.map(u => `<tr><td class="mono">${esc(short(u.txid, 10))}:${u.index}</td><td>${fmt(u.amount)} C</td><td>${u.height}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">none</td></tr>'}</tbody></table></div></div>
+        <div><h2>History (${hist.length})</h2><div style="max-height:220px;overflow:auto"><table><thead><tr><th>Block</th><th>Amount</th><th>Type</th><th>Txid</th></tr></thead><tbody>${histRows || '<tr><td colspan="4" class="muted">no transactions</td></tr>'}</tbody></table></div></div>
+      </div>`;
+  } catch (e) { $('addrResult').innerHTML = `<div class="muted">Wallet lookup failed: ${esc(e.message)}</div>`; }
+}
+$('txFilter').addEventListener('input', (e) => { txQuery = e.target.value.trim(); loadTransactions(0); });
+$('txSearch').onclick = () => { txQuery = $('txFilter').value.trim(); loadTransactions(0); };
+$('txPrev').onclick = () => loadTransactions(txOffset - txLimit);
+$('txNext').onclick = () => loadTransactions(txOffset + txLimit);
+$('addrLookup').onclick = () => lookupAddress($('addrInput').value);
+$('addrInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') lookupAddress($('addrInput').value); });
+window.addEventListener('load', () => {
+  initMap();
+  loadNodes(); loadOverview(); loadTransactions(0); loadWallets();
+  setInterval(() => { loadNodes(); loadOverview(); loadWallets(); }, 8000);
+  setInterval(() => { if (txOffset === 0 && !txQuery) loadTransactions(0); }, 12000);
+});
+</script>
+</body>
+</html>

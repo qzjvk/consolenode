@@ -93,6 +93,7 @@ Run a second node peering with the first:
 | GET | `/v1/utxos/{address}` | UTXOs for address (txid, index, amount, height, coinbase) |
 | GET | `/v1/block/{height}` | full block JSON |
 | GET | `/v1/tx/{txid}` | transaction lookup (mempool or chain) |
+| GET | `/v1/address/{address}/history` | confirmed on-chain history for an address (received/spent per tx) |
 | GET | `/v1/mempool` | pending txids and transactions |
 | POST | `/v1/tx` | submit signed transaction JSON → `{ok, txid}` |
 | GET/POST | `/v1/peers` | list peers / add `{ "url": "http://host:port" }` |

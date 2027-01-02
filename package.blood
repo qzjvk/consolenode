@@ -1,7 +1,7 @@
 /// consolenode: CONSOLE RandomX proof-of-work node, Stratum pool and JSON RPC in Blood.
 Package {
     name: "consolenode"
-    version: "0.1.0"
+    version: "0.1.1"
     entry: "consolenode.main"
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Env, .Stdio, .Tty]
     test_caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Env, .Stdio, .Tty]

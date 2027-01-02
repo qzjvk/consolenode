@@ -16,6 +16,7 @@ Environment=STRATUM_UPSTREAM_PORT=3337
 Environment=STRATUM_WS_PUBLIC_ENDPOINT=wss://console2.qzjvk.link
 Environment=CONSOLE_RPC_HOST=127.0.0.1
 Environment=CONSOLE_RPC_PORT=18083
+Environment=PUBLIC_PEERS=https://console.qzjvk.link,https://console2.qzjvk.link,https://console3.qzjvk.link
 NoNewPrivileges=true
 PrivateTmp=true
 

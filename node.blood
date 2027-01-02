@@ -25,6 +25,8 @@ pub struct NodeState {
     pub job_counter: u64,
     pub started_at: u64,
     pub mempool_version: u64,
+    pub announced_height: u64,
+    pub announced_hash: str,
 }
 
 pub fn now_seconds() -> u64 needs { std.sys.Clock } {
@@ -43,6 +45,8 @@ pub fn new_state(chain: consolenode.spec.ChainState, data_dir: str,
         job_counter: 1u64,
         started_at: now_seconds(),
         mempool_version: 0u64,
+        announced_height: chain.height,
+        announced_hash: chain.tip_hash.clone(),
     }
 }
 

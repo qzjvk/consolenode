@@ -4,7 +4,7 @@
 
 CONSOLE is a proof-of-work cryptocurrency secured by **RandomX**. This repository is the chain node: it maintains the UTXO ledger, validates blocks and transactions with Ed25519 signatures, enforces difficulty retargeting and the emission schedule, relays blocks and transactions to peers, and serves a built-in XMRig-compatible Stratum pool for [consoleminer](https://github.com/qzjvk/consoleminer).
 
-> Status: production-oriented reference node (v0.1.0). Reviewed for correctness; no external security audit. Run with real backups and test on a private chain before holding anything valuable.
+> Status: production-oriented reference node (v0.1.1). Reviewed for correctness; no external security audit. Run with real backups and test on a private chain before holding anything valuable.
 
 ## Chain parameters
 
@@ -35,7 +35,7 @@ Transparent UTXO model: each input spends a previous output and carries an Ed255
 - **Swap-ready UTXOs**: conditional swap outputs encoded as `consoles1…` addresses: 2-of-2 claim/refund with absolute lock height (adaptor-signature swaps) and SHA-256 HTLC claim/refund paths; normal transactions and RandomX mining are unchanged.
 - **HTTP JSON RPC + P2P** (`--port 18081`): wallet/node queries, transaction submission, block serving and peer sync.
 - **Fast pending transactions**: mempool changes immediately invalidate and push fresh Stratum templates to connected miners, so new transactions enter the next block instead of waiting an extra block. Peer/mempool sync defaults to 1s.
-- **Peer sync** (`--peer URL`): longest-chain pull, common-ancestor detection, automatic rollback/reorg rebuild, periodic sync, and bidirectional mempool gossip (pending transactions are pulled from and pushed to every configured peer, so any connected node propagates submissions to miners).
+- **Peer sync** (`--peer URL`): longest-chain pull, common-ancestor detection, automatic rollback/reorg rebuild, periodic sync, block push relay for newly accepted/mined blocks, and bidirectional mempool gossip (pending transactions are pulled from and pushed to every configured peer, so any connected node propagates submissions to miners).
 - **Security headers** on all HTTP responses, loopback binds by default, bounded request bodies, strict address/amount validation.
 
 ## Quick start
@@ -76,14 +76,20 @@ curl -s https://console.qzjvk.link/health
 - Docs: https://docs.qzjvk.link
 - Explorer (node map + chain search): https://consoleexplorer.qzjvk.link
 - Launch video: https://docs.qzjvk.link/launch.mp4
-- Public node RPC / Stratum WSS / service info: https://console.qzjvk.link
+- Public node RPC / Stratum WSS / service info: https://console.qzjvk.link, https://console2.qzjvk.link, https://console3.qzjvk.link
 
-Run a second node peering with the first:
+Run an independent node peering with the public network:
 
 ```sh
-./bin/consolenode run --data /var/lib/consolenode2 --port 18082 --stratum-port 3334 \
-  --peer http://127.0.0.1:18081 --poll-ms 2000
+./bin/consolenode init --data /var/lib/consolenode
+./bin/consolenode run --data /var/lib/consolenode --port 18081 --stratum-port 3333 \
+  --peer https://console.qzjvk.link \
+  --peer https://console2.qzjvk.link \
+  --peer https://console3.qzjvk.link \
+  --poll-ms 1000
 ```
+
+Peers are also configured with `CONSOLE_PEERS` (comma-separated) or the local-only `POST /v1/peers` endpoint. The public bridges expose the full P2P protocol (`GET /p2p/status`, `GET /p2p/block/{height}`, `POST /p2p/block`, `POST /p2p/tx`) so external nodes can bootstrap by pulling historical blocks, propagate their mined blocks and push transactions without any special allowlist. Local peer management (`/v1/peers`) stays loopback-only.
 
 ## HTTP API
 
@@ -98,10 +104,10 @@ Run a second node peering with the first:
 | GET | `/v1/mempool` | pending txids and transactions |
 | POST | `/v1/tx` | submit signed transaction JSON → `{ok, txid}` |
 | GET/POST | `/v1/peers` | list peers / add `{ "url": "http://host:port" }` |
-| GET | `/p2p/status` | peer status (genesis, height, tip) |
-| GET | `/p2p/block/{height}` | block for peer sync |
-| POST | `/p2p/block` | submit block from peer |
-| POST | `/p2p/tx` | submit tx from peer |
+| GET | `/p2p/status` | peer status (genesis, height, tip) — public via bridge |
+| GET | `/p2p/block/{height}` | block for peer sync — public via bridge |
+| POST | `/p2p/block` | submit block from peer — public via bridge (up to 4 MiB) |
+| POST | `/p2p/tx` | submit tx from peer — public via bridge |
 
 All amounts are integers in atomic units (8 decimals). Errors return `{ "ok": false, "error": "..." }` with an HTTP 4xx status.
 
@@ -134,7 +140,7 @@ The Stratum listener multiplexes non-blocking connections in one event loop (up 
 
 See `deploy/systemd/consolenode.service`, `deploy/systemd/console-stratum-ws.service`, `deploy/consolenode.env` and `deploy/stratum-ws-bridge.py`. The production host runs consolenode and the WebSocket bridge as user systemd services; Cloudflare Tunnel maps `console.qzjvk.link` to `http://localhost:3334` (bridge) and the node stays on `127.0.0.1:18081` / `127.0.0.1:3333`. Bind raw Stratum to `0.0.0.0` only behind a firewall; the HTTP API has no authentication in this release—keep `--bind 127.0.0.1` and put a reverse proxy with auth in front if exposing it.
 
-A second node can be run for peer-sync testing with `deploy/systemd/consolenode2.service` + `deploy/consolenode2.env` (RPC `18083`, Stratum `3337`, `CONSOLE_PEERS=http://127.0.0.1:18081`) and its own bridge `deploy/systemd/console-stratum-ws2.service` (`3336`, mapped to `console2.qzjvk.link`). Point the primary node's `CONSOLE_PEERS` at `http://127.0.0.1:18083` so both nodes poll each other and converge bidirectionally; the bridge also exposes read-only `/p2p/status` and `/p2p/block/<height>` on both hostnames for remote peer sync.
+Additional nodes can be run for peer-sync testing with `deploy/systemd/consolenode2.service` + `deploy/consolenode2.env` (RPC `18083`, Stratum `3337`, `CONSOLE_PEERS=http://127.0.0.1:18081`) and bridge `deploy/systemd/console-stratum-ws2.service` (`3336`, mapped to `console2.qzjvk.link`), plus `deploy/systemd/consolenode3.service` + `deploy/consolenode3.env` (RPC `18085`, Stratum `3338`, `CONSOLE_PEERS=https://console.qzjvk.link,https://console2.qzjvk.link`) and bridge `deploy/systemd/console-stratum-ws3.service` (`3339`, mapped to `console3.qzjvk.link`). Node 3 intentionally peers only through the public Cloudflare endpoints to continuously exercise the same path external operators use. All bridges expose the full public P2P endpoints; a newly started node with an empty data directory bootstraps from genesis and syncs to the tip.
 
 ## Layout
 

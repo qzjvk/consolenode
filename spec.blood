@@ -1,7 +1,7 @@
 /// CONSOLE chain wire types, canonical hashing, addresses and emission schedule.
 namespace consolenode.spec
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.1.1"
 pub const CHAIN_NAME: str = "CONSOLE"
 pub const COIN: u64 = 100_000_000u64
 pub const INITIAL_SUBSIDY: u64 = 50u64 * COIN

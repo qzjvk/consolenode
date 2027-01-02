@@ -34,7 +34,7 @@ EXPLORER_ROOT = os.environ.get("EXPLORER_ROOT", "/home/ff/consolenode/explorer-s
 EXPLORER_NODES = [
     u.strip().rstrip("/")
     for u in os.environ.get(
-        "EXPLORER_NODES", "https://console.qzjvk.link,https://console2.qzjvk.link"
+        "EXPLORER_NODES", "https://console.qzjvk.link,https://console2.qzjvk.link,https://console3.qzjvk.link"
     ).split(",")
     if u.strip()
 ]
@@ -43,18 +43,19 @@ EXPLORER_LOCAL_NODES = {}
 for _pair in os.environ.get(
     "EXPLORER_LOCAL_NODES",
     "https://console.qzjvk.link=http://127.0.0.1:18081,"
-    "https://console2.qzjvk.link=http://127.0.0.1:18083",
+    "https://console2.qzjvk.link=http://127.0.0.1:18083,"
+    "https://console3.qzjvk.link=http://127.0.0.1:18085",
 ).split(","):
     if "=" in _pair:
         _k, _v = _pair.split("=", 1)
         EXPLORER_LOCAL_NODES[_k.strip().rstrip("/")] = _v.strip().rstrip("/")
 NODE_RPC_URL = os.environ.get("NODE_RPC_URL", "http://127.0.0.1:18081").rstrip("/")
 BRIDGE_URL = os.environ.get("BRIDGE_URL", "http://127.0.0.1:3334").rstrip("/")
-# Count Stratum clients across both primary and secondary node bridges.
+# Count Stratum clients across all node bridges.
 BRIDGE_URLS = [
     u.strip().rstrip("/")
     for u in os.environ.get(
-        "BRIDGE_URLS", f"{BRIDGE_URL},http://127.0.0.1:3336"
+        "BRIDGE_URLS", f"{BRIDGE_URL},http://127.0.0.1:3336,http://127.0.0.1:3339"
     ).split(",")
     if u.strip()
 ]
@@ -551,11 +552,42 @@ def _explorer_node(node_url: str) -> dict:
     }
 
 
+def _explorer_node_urls() -> list[str]:
+    urls = list(EXPLORER_NODES)
+    # Also include public https peers listed by our local nodes, so newly
+    # peered nodes controlled by other operators show up automatically.
+    for local in EXPLORER_LOCAL_NODES.values():
+        try:
+            peers_data = _fetch_json_url(local + "/v1/peers", 2)
+        except Exception:
+            continue
+        for raw in peers_data.get("peers") or []:
+            peer = str(raw).strip().rstrip("/")
+            if not peer.startswith("https://"):
+                continue
+            host = (urllib.parse.urlsplit(peer).hostname or "").lower()
+            if not host or host in ("localhost", "127.0.0.1", "::1") or host.startswith(("10.", "192.168.", "169.254.")):
+                continue
+            if host.startswith("172."):
+                try:
+                    second = int(host.split(".")[1])
+                    if 16 <= second <= 31:
+                        continue
+                except (ValueError, IndexError):
+                    continue
+            if peer not in urls:
+                urls.append(peer)
+            if len(urls) >= 32:
+                return urls
+    return urls
+
+
 def explorer_nodes() -> dict:
     nodes = []
-    workers = max(1, min(8, len(EXPLORER_NODES)))
+    node_urls = _explorer_node_urls()
+    workers = max(1, min(8, len(node_urls)))
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
-        futs = [ex.submit(_explorer_node, u) for u in EXPLORER_NODES]
+        futs = [ex.submit(_explorer_node, u) for u in node_urls]
         for f in futs:
             try:
                 nodes.append(f.result())

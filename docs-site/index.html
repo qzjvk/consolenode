@@ -45,6 +45,8 @@ Your browser does not support HTML video. <a href="launch.mp4">Download the laun
 <h3>Websites</h3>
 <ul>
 <li><a href="https://console.qzjvk.link">https://console.qzjvk.link</a> — public CONSOLE node RPC and WebSocket Stratum pool.</li>
+<li><a href="https://console2.qzjvk.link">https://console2.qzjvk.link</a> — second public CONSOLE node RPC and Stratum pool.</li>
+<li><a href="https://console3.qzjvk.link">https://console3.qzjvk.link</a> — third public CONSOLE node (peers over the public P2P endpoints for external-node testing).</li>
 <li><a href="https://miner.qzjvk.link">https://miner.qzjvk.link</a> — mine CONSOLE directly in your browser with WebAssembly RandomX.</li>
 <li><a href="https://hash.qzjvk.link">https://hash.qzjvk.link</a> — live CONSOLE network hashrate dashboard.</li>
 <li><a href="https://consoleexplorer.qzjvk.link">https://consoleexplorer.qzjvk.link</a> — live node map, blocks, all transactions and wallet balance/history explorer.</li>
@@ -91,9 +93,9 @@ Your browser does not support HTML video. <a href="launch.mp4">Download the laun
 <ul>
 <li>HTTP JSON RPC and P2P endpoints on port 18081 (loopback by default).</li>
 <li>A built-in Stratum pool on port 3333 (loopback by default), multiplexed for up to 128 concurrent miners.</li>
-<li>Peer sync against configured <code>--peer</code> URLs.</li>
+<li>Peer sync against configured <code>--peer</code> URLs, including full P2P over the public endpoints: longest-chain block pull, block push relay, reorg rollback and bidirectional mempool gossip.</li>
 </ul>
-<p>The public production node is reachable at <a href="https://console.qzjvk.link">https://console.qzjvk.link</a>. Its HTTP header-enforced security includes loopback binding on the host, with Cloudflare Tunnel publishing the wallet RPC, Stratum WebSocket bridge and site router at the <code>console.qzjvk.link</code> hostname.</p>
+<p>The public production nodes are reachable at <a href="https://console.qzjvk.link">https://console.qzjvk.link</a>, <a href="https://console2.qzjvk.link">https://console2.qzjvk.link</a> and <a href="https://console3.qzjvk.link">https://console3.qzjvk.link</a>. Each hostname publishes the wallet RPC, full public P2P endpoints and the WebSocket Stratum bridge. Node 3 peers with nodes 1 and 2 exclusively through these public hostnames, so external operators use the same tested path.</p>
 <h3>Run your own node</h3>
 <pre><code>git clone https://github.com/qzjvk/consolenode
 cd consolenode
@@ -101,14 +103,20 @@ export PATH="$HOME/.blood/bin:$PATH"
 blood test
 blood build --release main.blood -o bin/consolenode
 ./bin/consolenode init --data /var/lib/consolenode
-./bin/consolenode run --data /var/lib/consolenode --port 18081 --stratum-port 3333</code></pre>
+./bin/consolenode run --data /var/lib/consolenode --port 18081 --stratum-port 3333 \
+  --peer https://console.qzjvk.link \
+  --peer https://console2.qzjvk.link \
+  --peer https://console3.qzjvk.link \
+  --poll-ms 1000</code></pre>
+<p>A new node can start from an empty data directory: it creates the genesis block and syncs every block from the peer's <code>/p2p/status</code> and <code>/p2p/block/&lt;height&gt;</code> endpoints (public bridges allow GET and POST for all <code>/p2p/*</code> routes). Configure at least one public peer, or several for resilience; when your node exposes a public HTTPS URL, add the other nodes as peers so blocks and transactions propagate both ways. Peers are also settable via <code>CONSOLE_PEERS</code>; local loopback-only <code>POST /v1/peers</code> remains available for node operators.</p>
 <p>Useful environment variables and flags: <code>CONSOLE_DATA</code>, <code>CONSOLE_PORT</code>, <code>CONSOLE_BIND</code>, <code>CONSOLE_STRATUM_PORT</code>, <code>CONSOLE_STRATUM_BIND</code>, <code>CONSOLE_PEERS</code> and <code>CONSOLE_POLL_MS</code>. Set <code>CONSOLE_BIND=127.0.0.1</code> and <code>CONSOLE_STRATUM_BIND=127.0.0.1</code> when exposing access through the WebSocket bridge instead of binding raw ports publicly.</p>
 <h3>Production services on this host</h3>
 <ul>
-<li><code>consolenode.service</code> — the node on <code>127.0.0.1:18081</code> and Stratum on <code>127.0.0.1:3333</code>.</li>
-<li><code>console-stratum-ws.service</code> — WebSocket-to-Stratum bridge on <code>127.0.0.1:3334</code>.</li>
-<li><code>console-sites.service</code> — static sites server on <code>127.0.0.1:3335</code> serving <code>miner.qzjvk.link</code> and <code>docs.qzjvk.link</code>.</li>
-<li>Cloudflare Tunnel maps <code>console.qzjvk.link</code> to the bridge/node proxy, and <code>miner.qzjvk.link</code> and <code>docs.qzjvk.link</code> to the static sites server.</li>
+<li><code>consolenode.service</code> — node 1 on <code>127.0.0.1:18081</code>, Stratum on <code>127.0.0.1:3333</code>; <code>console-stratum-ws.service</code> bridge on <code>127.0.0.1:3334</code> → <code>console.qzjvk.link</code>.</li>
+<li><code>consolenode2.service</code> — node 2 on <code>127.0.0.1:18083</code>, Stratum on <code>127.0.0.1:3337</code>; <code>console-stratum-ws2.service</code> bridge on <code>127.0.0.1:3336</code> → <code>console2.qzjvk.link</code>.</li>
+<li><code>consolenode3.service</code> — node 3 on <code>127.0.0.1:18085</code>, Stratum on <code>127.0.0.1:3338</code>; <code>console-stratum-ws3.service</code> bridge on <code>127.0.0.1:3339</code> → <code>console3.qzjvk.link</code>.</li>
+<li><code>console-sites.service</code> — static sites server on <code>127.0.0.1:3335</code> serving <code>miner.qzjvk.link</code>, <code>docs.qzjvk.link</code>, <code>hash.qzjvk.link</code> and <code>consoleexplorer.qzjvk.link</code>.</li>
+<li>Cloudflare Tunnel maps the three <code>console*</code> hostnames to their bridges and the site hostnames to the sites server.</li>
 </ul>
 </section>
 
@@ -226,11 +234,15 @@ cargo build --release
 <tr><td>GET</td><td><code>/v1/tx/{txid}</code></td><td>transaction lookup in mempool or chain, with confirmations</td></tr>
 <tr><td>GET</td><td><code>/v1/mempool</code></td><td>pending transaction ids and transactions</td></tr>
 <tr><td>POST</td><td><code>/v1/tx</code></td><td>submit signed transaction JSON, returns <code>{"ok":true,"txid":"..."}</code></td></tr>
-<tr><td>GET</td><td><code>/</code></td><td>service info, pool endpoint, website and repository links</td></tr>
+<tr><td>GET</td><td><code>/</code></td><td>service info, pool endpoint, public bootstrap peer list, website and repository links</td></tr>
 <tr><td>GET</td><td><code>/stratum</code></td><td>WebSocket upgrade endpoint for the Stratum pool (port 80/443 via Cloudflare)</td></tr>
+<tr><td>GET</td><td><code>/p2p/status</code></td><td>P2P peer status: genesis hash, height, tip hash, version</td></tr>
+<tr><td>GET</td><td><code>/p2p/block/{height}</code></td><td>block JSON for peer sync from genesis to tip</td></tr>
+<tr><td>POST</td><td><code>/p2p/block</code></td><td>submit a newly mined/relayed block from a peer (public, up to 4 MiB)</td></tr>
+<tr><td>POST</td><td><code>/p2p/tx</code></td><td>submit a mempool transaction from a peer</td></tr>
 </tbody>
 </table>
-<p>P2P endpoints <code>/p2p/*</code> and peer management <code>/v1/peers</code> are not exposed through the public bridge. Use <code>curl https://console.qzjvk.link/v1/status</code> to check the node.</p>
+<p>All <code>/p2p/*</code> endpoints are exposed through each public bridge so independent nodes can sync, relay blocks and gossip transactions. Peer configuration (<code>/v1/peers</code>) is loopback-only on the node itself; use <code>--peer</code>/<code>CONSOLE_PEERS</code> to point your node at <code>https://console.qzjvk.link</code>, <code>https://console2.qzjvk.link</code> and <code>https://console3.qzjvk.link</code>. Use <code>curl https://console.qzjvk.link/v1/status</code> to check a node.</p>
 </section>
 
 <section id="security">

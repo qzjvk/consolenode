@@ -1,0 +1,18 @@
+[Unit]
+Description=CONSOLE third full node (public P2P peer testing)
+After=network-online.target consolenode.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/consolenode
+EnvironmentFile=/etc/consolenode/consolenode3.env
+ExecStart=/opt/consolenode/bin/consolenode run
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

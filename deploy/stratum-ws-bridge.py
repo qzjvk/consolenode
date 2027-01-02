@@ -33,6 +33,11 @@ MAX_MESSAGE_BYTES = int(os.environ.get("STRATUM_WS_MAX_MESSAGE", str(4 << 20)))
 MAX_CLIENTS = int(os.environ.get("STRATUM_WS_MAX_CLIENTS", "256"))
 PING_INTERVAL = float(os.environ.get("STRATUM_WS_PING_INTERVAL", "20"))
 PUBLIC_ENDPOINT = os.environ.get("STRATUM_WS_PUBLIC_ENDPOINT", "wss://console.qzjvk.link")
+PUBLIC_PEERS = [
+    u.strip().rstrip("/")
+    for u in os.environ.get("PUBLIC_PEERS", "https://console.qzjvk.link,https://console2.qzjvk.link,https://console3.qzjvk.link").split(",")
+    if u.strip()
+]
 NODE_RPC_HOST = os.environ.get("CONSOLE_RPC_HOST", "127.0.0.1")
 NODE_RPC_PORT = int(os.environ.get("CONSOLE_RPC_PORT", "18081"))
 REPOS = {
@@ -270,7 +275,7 @@ async def proxy_rpc(method: str, path: str, headers: dict[str, str], body: bytes
             or path_only.startswith("/p2p/block/")
         )
     elif method == "POST":
-        allowed = path_only == "/v1/tx"
+        allowed = path_only in ("/v1/tx", "/p2p/tx", "/p2p/block")
     if not allowed:
         await send_http(writer, 404, {"ok": False, "error": "not found"})
         return
@@ -293,7 +298,13 @@ async def proxy_rpc(method: str, path: str, headers: dict[str, str], body: bytes
         ).encode("latin-1")
         up_writer.write(head + body)
         await up_writer.drain()
-        raw = await asyncio.wait_for(up_reader.read(), timeout=25.0)
+        chunks = []
+        while True:
+            chunk = await asyncio.wait_for(up_reader.read(65536), timeout=45.0)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        raw = b"".join(chunks)
     except Exception as exc:  # noqa: BLE001
         log(f"rpc proxy error: {exc}")
         await send_http(writer, 502, {"ok": False, "error": "node RPC request failed"})
@@ -381,26 +392,31 @@ async def handle_http(req_line: str, headers: dict[str, str], body: bytes,
             log(f"miner disconnected (clients={client_count})")
         return True
 
+    is_p2p_read = method == "GET" and (path_only == "/p2p/status" or path_only.startswith("/p2p/block/"))
+    is_p2p_write = method == "POST" and path_only in ("/p2p/block", "/p2p/tx")
     if method in ("GET", "POST") and (
         path_only == "/health"
         or path_only.startswith("/v1/")
-        or method == "GET" and (path_only == "/p2p/status" or path_only.startswith("/p2p/block/"))
+        or is_p2p_read
+        or is_p2p_write
     ) and path_only != "/v1/peers":
         await proxy_rpc(method, path, headers, body, writer)
         return False
 
     if method == "GET" and path_only in ("/", "/bridge", "/status"):
+        public_http = PUBLIC_ENDPOINT.replace("wss://", "https://", 1).replace("ws://", "http://", 1)
         body_obj = {
             "ok": True,
-            "service": "console.qzjvk.link",
+            "service": public_http.replace("https://", "", 1).replace("http://", "", 1),
             "stratum_ws": PUBLIC_ENDPOINT + "/stratum",
-            "node_rpc": "https://console.qzjvk.link",
+            "node_rpc": public_http,
             "miner": SITES["miner"],
             "docs": SITES["docs"],
             "websites": SITES,
+            "p2p_peers": PUBLIC_PEERS,
             "repos": REPOS,
             "clients": client_count,
-            "usage": "consoleminer -o wss://console.qzjvk.link -u console1... -t 4 --light",
+            "usage": f"consoleminer -o {PUBLIC_ENDPOINT}/stratum -u console1... -t 4 --light",
         }
         await send_http(writer, 200, body_obj)
         return False
@@ -471,7 +487,10 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
             except ValueError:
                 await send_http(writer, 400, {"ok": False, "error": "invalid content-length"})
                 return
-            if length < 0 or length > 1048576:
+            parts = req_line.split()
+            req_path = parts[1].split("?", 1)[0] if len(parts) > 1 else ""
+            body_limit = 4_194_304 if req_path == "/p2p/block" else 1_048_576
+            if length < 0 or length > body_limit:
                 await send_http(writer, 413, {"ok": False, "error": "body too large"})
                 return
             if length:
@@ -503,6 +522,10 @@ async def main() -> None:
             pass
     async with server:
         await stop.wait()
+        try:
+            server.close_clients()
+        except (AttributeError, NotImplementedError):
+            pass
 
 
 if __name__ == "__main__":

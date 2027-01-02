@@ -33,7 +33,7 @@ tr.click { cursor: pointer; }
 
 <h2>Live node map</h2>
 <div id="map"><img src="world.svg" alt="World map"></div>
-<p class="muted small">Location is derived only from each node hostname's resolved public IP. Hosts behind Cloudflare show the Cloudflare edge IP/location, not the origin server.</p>
+<p class="muted small">Location is derived only from each node hostname's resolved public IP. Hosts behind Cloudflare show the Cloudflare edge IP/location, not the origin server. Stratum-only pools are probed with a read-only Stratum login to report their current job height and tip.</p>
 <div id="nodeCards">Loading nodes…</div>
 
 <h2>Recent blocks</h2>

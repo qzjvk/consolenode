@@ -449,6 +449,13 @@ def render_hash_html(d: dict) -> str:
 _geo_lock = threading.Lock()
 _geo_cache: dict[str, dict] = {}
 _GEO_TTL = 6 * 3600.0
+_stratum_cache_lock = threading.Lock()
+_stratum_cache: dict[str, dict] = {}
+_STRATUM_CACHE_TTL = 5.0
+_PROBE_PK = "00" * 32
+_PROBE_ADDR = "console1" + _PROBE_PK + hashlib.sha256(
+    f"CONSOLE-ADDR-v1\n{_PROBE_PK}".encode()
+).hexdigest()[:8]
 _index_lock = threading.RLock()
 _explorer_index_state: dict = {"tip": -1, "tip_hash": "", "blocks": [], "txs": [], "tx_by_id": {}}
 _explorer_ready = {"loaded_at": 0.0}
@@ -519,7 +526,114 @@ def _node_label(url: str) -> str:
     return host.split(".", 1)[0] if host.startswith("console") else host
 
 
+def _probe_stratum(host: str, port: int) -> dict:
+    key = f"{host}:{port}"
+    now = time.time()
+    with _stratum_cache_lock:
+        cached = _stratum_cache.get(key)
+        if cached and now - float(cached.get("_ts", 0)) < _STRATUM_CACHE_TTL:
+            return {k: v for k, v in cached.items() if k != "_ts"}
+    result = {"ok": False, "error": ""}
+    try:
+        with socket.create_connection((host, port), timeout=4.0) as sock:
+            sock.settimeout(5.0)
+            msg = json.dumps({
+                "id": 1,
+                "jsonrpc": "2.0",
+                "method": "login",
+                "params": {
+                    "login": _PROBE_ADDR,
+                    "pass": "x",
+                    "rigid": "explorer-probe",
+                    "agent": "console-explorer/1.0",
+                },
+            }) + "\n"
+            sock.sendall(msg.encode("utf-8"))
+            buf = b""
+            while b"\n" not in buf and len(buf) < 65536:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                buf += chunk
+        line = buf.split(b"\n", 1)[0].strip()
+        data = json.loads(line.decode("utf-8"))
+        job = ((data.get("result") or {}).get("job")) or None
+        if not job:
+            result["error"] = str((data.get("error") or {}).get("message") or "no job in stratum login")[:160]
+        else:
+            blob = str(job.get("blob") or "")
+            tip_hash = blob[10:74] if len(blob) >= 74 else ""
+            job_height = int(job.get("height") or 0)
+            target_hex = str(job.get("target") or "")
+            try:
+                target = int.from_bytes(bytes.fromhex(target_hex), "little") if target_hex else 0
+            except ValueError:
+                target = 0
+            result = {
+                "ok": True,
+                "error": "",
+                "height": max(0, job_height - 1),
+                "job_height": job_height,
+                "tip_hash": tip_hash,
+                "target": target,
+                "seed_hash": str(job.get("seed_hash") or ""),
+                "job_id": str(job.get("job_id") or ""),
+            }
+    except Exception as exc:  # noqa: BLE001
+        result["error"] = str(exc)[:160]
+    saved = dict(result)
+    saved["_ts"] = now
+    with _stratum_cache_lock:
+        _stratum_cache[key] = saved
+    return result
+
+
 def _explorer_node(node_url: str) -> dict:
+    if node_url.startswith("stratum://"):
+        target = node_url[len("stratum://"):].strip().rstrip("/")
+        if ":" in target:
+            host, port_s = target.rsplit(":", 1)
+            try:
+                port = int(port_s)
+            except ValueError:
+                port = 3333
+        else:
+            host, port = target, 3333
+        ip = _resolve_public_ip(host)
+        location = _ip_location(ip) if ip else {
+            "ip": None, "city": "", "region": "", "country": "", "lat": None, "lon": None
+        }
+        probe = _probe_stratum(host, port)
+        online = bool(probe.get("ok"))
+        health = {
+            "ok": online,
+            "service": "consolenode-stratum",
+            "version": "stratum-pool" if online else "",
+            "height": probe.get("height", 0) if online else None,
+            "tip_hash": probe.get("tip_hash", "") if online else "",
+            "target": probe.get("target", 0) if online else 0,
+            "mempool": None,
+            "peers": None,
+            "seed_hash": probe.get("seed_hash", ""),
+            "job_id": probe.get("job_id", ""),
+        }
+        return {
+            "url": node_url,
+            "label": f"{host}:{port}",
+            "host": host,
+            "ip": ip,
+            "kind": "stratum",
+            "location": location,
+            "online": online,
+            "error": "" if online else str(probe.get("error") or "stratum login failed")[:160],
+            "health": health,
+            "peers": None,
+            "peers_count": 0,
+        }
+    return _explorer_node_http(node_url)
+
+
+def _explorer_node_http(node_url: str) -> dict:
     parsed = urllib.parse.urlsplit(node_url)
     host = parsed.hostname or node_url
     ip = _resolve_public_ip(host)

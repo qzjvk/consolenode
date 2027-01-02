@@ -15,7 +15,7 @@ Environment=MINER_ROOT=/home/ff/consoleminer/web
 Environment=DOCS_ROOT=/home/ff/consolenode/docs-site
 Environment=HASH_ROOT=/home/ff/consolenode/hash-site
 Environment=EXPLORER_ROOT=/home/ff/consolenode/explorer-site
-Environment=EXPLORER_NODES=https://console.qzjvk.link,https://console2.qzjvk.link,https://console3.qzjvk.link
+Environment=EXPLORER_NODES=https://console.qzjvk.link,https://console2.qzjvk.link,https://console3.qzjvk.link,stratum://191.44.90.3:3333
 Environment=EXPLORER_LOCAL_NODES=https://console.qzjvk.link=http://127.0.0.1:18081,https://console2.qzjvk.link=http://127.0.0.1:18083,https://console3.qzjvk.link=http://127.0.0.1:18085
 NoNewPrivileges=true
 PrivateTmp=true

@@ -661,6 +661,7 @@ def _explorer_reset_index() -> dict:
 
 
 def explorer_index() -> dict:
+    global _explorer_index_state
     with _index_lock:
         try:
             status = _node_get("/v1/status")
@@ -675,22 +676,18 @@ def explorer_index() -> dict:
             return idx
         rebuild = idx["tip"] < 0 or tip < idx["tip"]
         if not rebuild and idx["tip"] >= 0:
-            # detect reorg by checking stored tip hash if same height, or next block linkage
             if idx["tip"] == tip and idx["tip_hash"] != tip_hash:
                 rebuild = True
         if rebuild:
             idx = _explorer_reset_index()
-            _explorer_index_state.clear()
-            _explorer_index_state.update(idx)
-        # verify next block links to current tip; otherwise rebuild once
+            _explorer_index_state = idx
         start = idx["tip"] + 1
         if not rebuild and start <= tip:
             try:
                 nxt = _explorer_load_block(start)
                 if str(nxt.get("prev_hash", "")) != idx["tip_hash"] and idx["tip"] >= 0:
                     idx = _explorer_reset_index()
-                    _explorer_index_state.clear()
-                    _explorer_index_state.update(idx)
+                    _explorer_index_state = idx
                     start = 0
             except Exception:
                 pass
@@ -702,9 +699,8 @@ def explorer_index() -> dict:
                 log(f"explorer index block {h} failed: {exc}")
                 break
         idx["loaded_at"] = time.time()
-        _explorer_index_state.clear()
-        _explorer_index_state.update(idx)
-        return _explorer_index_state
+        _explorer_index_state = idx
+        return idx
 
 
 def explorer_overview() -> dict:

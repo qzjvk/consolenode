@@ -34,6 +34,7 @@ Transparent UTXO model: each input spends a previous output and carries an Ed255
 - **Built-in Stratum pool** (`--stratum-port 3333`): XMRig/consoleminer compatible login/job/submit/keepalive, non-blocking multiplexed event loop (up to 128 concurrent miners), per-miner block templates, new-job pushes when the tip changes, stale-share rejection, coinbase paid to the miner's login address.
 - **Swap-ready UTXOs**: conditional swap outputs encoded as `consoles1…` addresses: 2-of-2 claim/refund with absolute lock height (adaptor-signature swaps) and SHA-256 HTLC claim/refund paths; normal transactions and RandomX mining are unchanged.
 - **HTTP JSON RPC + P2P** (`--port 18081`): wallet/node queries, transaction submission, block serving and peer sync.
+- **Fast pending transactions**: mempool changes immediately invalidate and push fresh Stratum templates to connected miners, so new transactions enter the next block instead of waiting an extra block. Peer/mempool sync defaults to 1s.
 - **Peer sync** (`--peer URL`): longest-chain pull, common-ancestor detection, automatic rollback/reorg rebuild, periodic sync, and bidirectional mempool gossip (pending transactions are pulled from and pushed to every configured peer, so any connected node propagates submissions to miners).
 - **Security headers** on all HTTP responses, loopback binds by default, bounded request bodies, strict address/amount validation.
 
@@ -114,7 +115,7 @@ All amounts are integers in atomic units (8 decimals). Errors return `{ "ok": fa
 
 For remote miners, keep the node's Stratum bound to loopback and run `deploy/stratum-ws-bridge.py` (`STRATUM_WS_PORT=3334`, upstream `127.0.0.1:3333`) behind Cloudflare Tunnel at `console.qzjvk.link`; miners connect with `wss://console.qzjvk.link`.
 | `--peer URL` (repeat) | `CONSOLE_PEERS` (comma-separated) | — | peers to sync from |
-| `--poll-ms N` | `CONSOLE_POLL_MS` | `5000` | peer sync interval |
+| `--poll-ms N` | `CONSOLE_POLL_MS` | `1000` | peer/mempool sync interval |
 
 ## Stratum protocol
 

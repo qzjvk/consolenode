@@ -13,6 +13,7 @@ pub struct StratumJob {
     pub txs: Vec<consolenode.spec.Tx>,
     pub miner: str,
     pub created_seq: u64,
+    pub mempool_version: u64,
 }
 
 pub struct NodeState {
@@ -23,6 +24,7 @@ pub struct NodeState {
     pub jobs: Vec<StratumJob>,
     pub job_counter: u64,
     pub started_at: u64,
+    pub mempool_version: u64,
 }
 
 pub fn now_seconds() -> u64 needs { std.sys.Clock } {
@@ -40,6 +42,7 @@ pub fn new_state(chain: consolenode.spec.ChainState, data_dir: str,
         jobs: [],
         job_counter: 1u64,
         started_at: now_seconds(),
+        mempool_version: 0u64,
     }
 }
 
@@ -97,6 +100,7 @@ pub fn build_job(mut ns: NodeState, miner: str) -> StratumJob needs { std.sys.Cl
         txs: txs.clone(),
         miner: miner.clone(),
         created_seq: seq,
+        mempool_version: ns.mempool_version,
     }
     // keep a generous window of templates for many concurrent miners
     let keep: Vec<StratumJob> = []
@@ -118,7 +122,8 @@ pub fn current_job(mut ns: NodeState, miner: str) -> StratumJob needs { std.sys.
     while checked < count {
         let idx: u64 = count - 1u64 - checked
         let job: StratumJob = ns.jobs[idx].clone()
-        if job.height == want_height && job.prev_hash == want_prev && job.miner == miner {
+        if job.height == want_height && job.prev_hash == want_prev
+            && job.miner == miner && job.mempool_version == ns.mempool_version {
             return job
         }
         checked = checked + 1u64
@@ -212,6 +217,7 @@ pub fn submit_tx(mut ns: NodeState, tx: consolenode.spec.Tx) -> Result<str, str>
         .Err(err) => return .Err(err),
     }
     ns.chain = next
+    ns.mempool_version = ns.mempool_version + 1u64
     .Ok(consolenode.spec.txid(tx))
 }
 

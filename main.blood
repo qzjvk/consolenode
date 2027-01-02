@@ -1,7 +1,7 @@
 /// consolenode: CONSOLE RandomX proof-of-work node, Stratum pool and JSON RPC.
 namespace consolenode
 
-const HELP: str = "consolenode ${consolenode.spec.VERSION} — CONSOLE full node (RandomX PoW)\n\nusage: consolenode <command> [options]\n\n  run     [--data DIR] [--port 18081] [--bind 127.0.0.1] [--stratum-port 3333]\n          [--stratum-bind 127.0.0.1] [--peer URL]... [--poll-ms 5000]\n  init    [--data DIR]        create the genesis block and chain state\n  status  [--data DIR]        print local chain summary as JSON\n  version                     print version\n  help                        show this help\n\nEnvironment: CONSOLE_DATA, CONSOLE_PORT, CONSOLE_BIND, CONSOLE_STRATUM_PORT,\nCONSOLE_STRATUM_BIND, CONSOLE_PEERS (comma-separated http://host:port), CONSOLE_POLL_MS.\n"
+const HELP: str = "consolenode ${consolenode.spec.VERSION} — CONSOLE full node (RandomX PoW)\n\nusage: consolenode <command> [options]\n\n  run     [--data DIR] [--port 18081] [--bind 127.0.0.1] [--stratum-port 3333]\n          [--stratum-bind 127.0.0.1] [--peer URL]... [--poll-ms 1000]\n  init    [--data DIR]        create the genesis block and chain state\n  status  [--data DIR]        print local chain summary as JSON\n  version                     print version\n  help                        show this help\n\nEnvironment: CONSOLE_DATA, CONSOLE_PORT, CONSOLE_BIND, CONSOLE_STRATUM_PORT,\nCONSOLE_STRATUM_BIND, CONSOLE_PEERS (comma-separated http://host:port), CONSOLE_POLL_MS.\n"
 
 fn out(text: str) needs { std.sys.Stdio } {
     std.sys.Stdio.write_out(text) ?? ()
@@ -85,7 +85,7 @@ pub fn main() -> u8 {
         let mut_bind: str = env_or("CONSOLE_BIND", "127.0.0.1")
         let mut_stratum_port: u16 = parse_u16_env(env_or("CONSOLE_STRATUM_PORT", "3333"), 3333u16)
         let mut_stratum_bind: str = env_or("CONSOLE_STRATUM_BIND", "127.0.0.1")
-        let mut_poll_ms: u64 = parse_u64_env(env_or("CONSOLE_POLL_MS", "5000"), 5000u64)
+        let mut_poll_ms: u64 = parse_u64_env(env_or("CONSOLE_POLL_MS", "1000"), 1000u64)
         let peers: Vec<str> = []
         let env_peers: str = env_or("CONSOLE_PEERS", "")
         if env_peers.len() > 0u64 {
@@ -117,7 +117,7 @@ pub fn main() -> u8 {
                 peers.push(args[i + 1u64].clone())
                 i = i + 2u64
             } else if a == "--poll-ms" && i + 1u64 < args.len() {
-                mut_poll_ms = parse_u64_env(args[i + 1u64].clone(), 5000u64)
+                mut_poll_ms = parse_u64_env(args[i + 1u64].clone(), 1000u64)
                 i = i + 2u64
             } else { i = i + 1u64 }
         }
